@@ -8,8 +8,9 @@ final class CodexConfigurationService: ObservableObject {
     @Published private(set) var error: String?
     enum AAUpdateIssue { case retained, incomplete }
     @Published private(set) var aaOnlyIssue: AAUpdateIssue?
+    enum Storage { case readWrite, readOnly, inMemory }
     let fileURL: URL
-    private let persistenceEnabled: Bool
+    private let storage: Storage
     private let fetchPricing: () async throws -> CodexConfigurationRefresh.PricingPages
     private let listModels: () async throws -> [CodexModelConfiguration.CatalogModel]
     private let fetchAA: ([CodexModelConfiguration.CatalogModel]) async throws -> CodexArtificialAnalysis.Snapshot
@@ -21,8 +22,7 @@ final class CodexConfigurationService: ObservableObject {
     private var pendingIntervalStart: Date?
 
     nonisolated static var defaultFileURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("CodexIsland", isDirectory: true).appendingPathComponent("CodexConfiguration.json")
+        IslandDataMigration.configurationURL()
     }
     var intervalDays: Int { configuration?.updateIntervalDays ?? 7 }
     private var intervalStart: Date? {
@@ -34,21 +34,21 @@ final class CodexConfigurationService: ObservableObject {
     }
     var nextUpdate: Date? { intervalStart?.addingTimeInterval(Double(intervalDays) * 86400) }
 
-    init(persistenceEnabled: Bool = true, fileURL: URL = CodexConfigurationService.defaultFileURL,
+    init(storage: Storage = .readWrite, fileURL: URL = CodexConfigurationService.defaultFileURL,
          initialConfiguration: CodexModelConfiguration? = CodexModelConfiguration.bundled,
          fetchPricing: @escaping () async throws -> CodexConfigurationRefresh.PricingPages = CodexConfigurationRefresh.fetchPricing,
          listModels: @escaping () async throws -> [CodexModelConfiguration.CatalogModel] = CodexConfigurationRefresh.listModels,
          fetchAA: @escaping ([CodexModelConfiguration.CatalogModel]) async throws -> CodexArtificialAnalysis.Snapshot = { try await CodexArtificialAnalysis.fetchScores($0) },
          readModelCache: () -> Data? = CodexConfigurationRefresh.readModelCache,
          clock: @escaping () -> Date = Date.init) {
-        self.persistenceEnabled = persistenceEnabled
+        self.storage = storage
         self.fileURL = fileURL
         self.fetchPricing = fetchPricing
         self.listModels = listModels
         self.fetchAA = fetchAA
         self.clock = clock
         configuration = initialConfiguration
-        if persistenceEnabled {
+        if storage != .inMemory {
             var loadedConfiguration = false
             if FileManager.default.fileExists(atPath: fileURL.path) {
                 do {
@@ -196,7 +196,7 @@ final class CodexConfigurationService: ObservableObject {
         scoped.refreshIntervalStartedAt = newStart ?? intervalStart
         let data = try encoder.encode(scoped)
         let valid = try CodexModelConfiguration.decode(data)
-        if persistenceEnabled {
+        if storage == .readWrite {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: fileURL, options: .atomic)
         }

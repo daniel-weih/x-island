@@ -37,8 +37,8 @@ shutil.rmtree(root / "installed", ignore_errors=True)
 probe = root / "InstallerEjectChecks"
 installer = stage / "Install x-island.app"
 for app, executable, identifier in [
-    (installer, "Install x-island", "com.codexisland.installer"),
-    (stage / "x-island.app", "x-island", "com.codexisland.app"),
+    (installer, "Install x-island", "com.xisland.installer"),
+    (stage / "x-island.app", "x-island", "com.xisland.app"),
 ]:
     macos = app / "Contents/MacOS"
     macos.mkdir(parents=True)

@@ -255,13 +255,13 @@ enum AgyUsageReader {
 
         let settings: [String: Any] = [
             "trustedWorkspaces": [directory.path],
-            "statusLine": ["enabled": true, "command": #"{ /bin/cat; /usr/bin/printf '\036'; } > "$CODEX_ISLAND_AGY_PIPE""#]
+            "statusLine": ["enabled": true, "command": #"{ /bin/cat; /usr/bin/printf '\036'; } > "$X_ISLAND_AGY_PIPE""#]
         ]
         let process = Process()
         process.executableURL = executable
         let options = try JSONSerialization.data(withJSONObject: settings)
         process.arguments = ["--settings", String(decoding: options, as: UTF8.self)]
-        process.environment = environment.merging(["CODEX_ISLAND_AGY_PIPE": pipe]) { _, value in value }
+        process.environment = environment.merging(["X_ISLAND_AGY_PIPE": pipe]) { _, value in value }
         process.currentDirectoryURL = directory
         process.standardInput = terminal
         process.standardOutput = terminal

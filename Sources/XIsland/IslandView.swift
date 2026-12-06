@@ -384,19 +384,19 @@ struct IslandView: View {
     @ObservedObject var navigation: IslandNavigation
     @StateObject private var agyUsage = AgyUsageMonitor()
     @Environment(\.displayScale) private var displayScale
-    @AppStorage("codexIsland.statusAnimationsEnabled")
+    @AppStorage("xIsland.statusAnimationsEnabled")
     private var statusAnimationsEnabled = true
-    @AppStorage("codexIsland.tokenConsumptionEffectEnabled")
+    @AppStorage("xIsland.tokenConsumptionEffectEnabled")
     private var tokenConsumptionEffectEnabled = true
-    @AppStorage("codexIsland.completionSoundEnabled")
+    @AppStorage("xIsland.completionSoundEnabled")
     private var completionSoundEnabled = false
     @AppStorage(TaskSoundPlayer.completionVolumeKey)
     private var completionSoundVolume = TaskSoundPlayer.defaultCompletionVolume
-    @AppStorage("codexIsland.languagePreference")
+    @AppStorage("xIsland.languagePreference")
     private var storedLanguagePreference = IslandLanguagePreference.automatic.rawValue
     @AppStorage(IslandColorTheme.storageKey)
     private var storedColorTheme = IslandColorTheme.ocean.rawValue
-    @AppStorage("codexIsland.themeWatermarkEnabled")
+    @AppStorage("xIsland.themeWatermarkEnabled")
     private var themeWatermarkEnabled = true
     @State private var launchAtLoginSetting: LaunchAtLoginSettingModel
     @State private var activePopover: IslandPopoverPresentation?
@@ -447,7 +447,7 @@ struct IslandView: View {
         self.displayGeometry = displayGeometry
         self.displaySelection = displaySelection
         self.configurationService = configurationService ?? CodexConfigurationService(
-            persistenceEnabled: false
+            storage: .inMemory
         )
         self.navigation = navigation ?? IslandNavigation(
             page: initialIslandSettingsPresented ? .islandSettings : .dashboard
@@ -1760,6 +1760,7 @@ private struct IslandSettingsPanel: View {
                     tint: theme.accent,
                     isOn: $launchAtLoginEnabled
                 )
+                .disabled(!launchAtLoginState.allowsChanges)
             }
 
             HStack(spacing: 8) {
@@ -1924,6 +1925,8 @@ private struct IslandSettingsPanel: View {
             return language.text("登录后自动运行", "Starts after login")
         case .updateFailed:
             return language.text("更新失败，请重试", "Update failed · Retry")
+        case .readOnly:
+            return language.text("安装后可更改", "Install x-island to change")
         }
     }
 
@@ -4796,7 +4799,7 @@ private func conversationUpdatedLabel(
     if abs(Date().timeIntervalSince(date)) < 5 {
         return language.text("刚刚", "Just now")
     }
-    return RelativeDateTimeFormatter.codexIsland(for: language).localizedString(
+    return RelativeDateTimeFormatter.xIsland(for: language).localizedString(
         for: date,
         relativeTo: Date()
     )
@@ -4898,7 +4901,7 @@ private func hourlyUsageDateText(
     _ date: Date,
     language: IslandInterfaceLanguage
 ) -> String {
-    DateFormatter.codexIslandHourlyUsage(for: language).string(from: date)
+    DateFormatter.xIslandHourlyUsage(for: language).string(from: date)
 }
 
 private func tokenUsageHelp(
@@ -4948,40 +4951,40 @@ private func quotaResetDateText(
     _ date: Date,
     language: IslandInterfaceLanguage
 ) -> String {
-    DateFormatter.codexIslandQuotaReset(for: language).string(from: date)
+    DateFormatter.xIslandQuotaReset(for: language).string(from: date)
 }
 
 private func resetExpirationDateText(
     _ date: Date,
     language: IslandInterfaceLanguage
 ) -> String {
-    DateFormatter.codexIslandResetExpiration(for: language).string(from: date)
+    DateFormatter.xIslandResetExpiration(for: language).string(from: date)
 }
 
 private func resetExpirationTimeText(_ date: Date) -> String {
-    DateFormatter.codexIslandResetExpirationTime.string(from: date)
+    DateFormatter.xIslandResetExpirationTime.string(from: date)
 }
 
 private func exactTokenCount(_ value: Int64) -> String {
-    NumberFormatter.codexIslandTokenCount.string(from: NSNumber(value: max(0, value)))
+    NumberFormatter.xIslandTokenCount.string(from: NSNumber(value: max(0, value)))
         ?? String(max(0, value))
 }
 
 private extension RelativeDateTimeFormatter {
-    static func codexIsland(
+    static func xIsland(
         for language: IslandInterfaceLanguage
     ) -> RelativeDateTimeFormatter {
-        language == .chinese ? codexIslandChinese : codexIslandEnglish
+        language == .chinese ? xIslandChinese : xIslandEnglish
     }
 
-    static let codexIslandChinese: RelativeDateTimeFormatter = {
+    static let xIslandChinese: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.unitsStyle = .short
         return formatter
     }()
 
-    static let codexIslandEnglish: RelativeDateTimeFormatter = {
+    static let xIslandEnglish: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.locale = Locale(identifier: "en_US")
         formatter.unitsStyle = .short
@@ -4990,31 +4993,31 @@ private extension RelativeDateTimeFormatter {
 }
 
 private extension DateFormatter {
-    static func codexIslandHourlyUsage(
+    static func xIslandHourlyUsage(
         for language: IslandInterfaceLanguage
     ) -> DateFormatter {
         language == .chinese
-            ? codexIslandHourlyUsageChinese
-            : codexIslandHourlyUsageEnglish
+            ? xIslandHourlyUsageChinese
+            : xIslandHourlyUsageEnglish
     }
 
-    static func codexIslandQuotaReset(
+    static func xIslandQuotaReset(
         for language: IslandInterfaceLanguage
     ) -> DateFormatter {
         language == .chinese
-            ? codexIslandQuotaResetChinese
-            : codexIslandQuotaResetEnglish
+            ? xIslandQuotaResetChinese
+            : xIslandQuotaResetEnglish
     }
 
-    static func codexIslandResetExpiration(
+    static func xIslandResetExpiration(
         for language: IslandInterfaceLanguage
     ) -> DateFormatter {
         language == .chinese
-            ? codexIslandResetExpirationChinese
-            : codexIslandResetExpirationEnglish
+            ? xIslandResetExpirationChinese
+            : xIslandResetExpirationEnglish
     }
 
-    static let codexIslandQuotaResetChinese: DateFormatter = {
+    static let xIslandQuotaResetChinese: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -5022,7 +5025,7 @@ private extension DateFormatter {
         return formatter
     }()
 
-    static let codexIslandHourlyUsageChinese: DateFormatter = {
+    static let xIslandHourlyUsageChinese: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -5030,7 +5033,7 @@ private extension DateFormatter {
         return formatter
     }()
 
-    static let codexIslandHourlyUsageEnglish: DateFormatter = {
+    static let xIslandHourlyUsageEnglish: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -5038,7 +5041,7 @@ private extension DateFormatter {
         return formatter
     }()
 
-    static let codexIslandQuotaResetEnglish: DateFormatter = {
+    static let xIslandQuotaResetEnglish: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -5046,7 +5049,7 @@ private extension DateFormatter {
         return formatter
     }()
 
-    static let codexIslandResetExpirationChinese: DateFormatter = {
+    static let xIslandResetExpirationChinese: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -5054,7 +5057,7 @@ private extension DateFormatter {
         return formatter
     }()
 
-    static let codexIslandResetExpirationEnglish: DateFormatter = {
+    static let xIslandResetExpirationEnglish: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -5062,7 +5065,7 @@ private extension DateFormatter {
         return formatter
     }()
 
-    static let codexIslandResetExpirationTime: DateFormatter = {
+    static let xIslandResetExpirationTime: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -5072,7 +5075,7 @@ private extension DateFormatter {
 }
 
 private extension NumberFormatter {
-    static let codexIslandTokenCount: NumberFormatter = {
+    static let xIslandTokenCount: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.numberStyle = .decimal

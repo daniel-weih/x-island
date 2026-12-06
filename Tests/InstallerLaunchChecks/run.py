@@ -11,7 +11,7 @@ build = Path(sys.argv[1])
 # these two small bundles at stable, ignored paths rather than delete a directory
 # that the desktop may still be resolving by file ID. Each run replaces them.
 root = Path(sys.argv[2])
-identifier = "com.codexisland.launch-check." + uuid.uuid4().hex
+identifier = "com.xisland.launch-check." + uuid.uuid4().hex
 applications = []
 for version, parent in enumerate(["old", "installed"], start=1):
     app = root / parent / "Probe.app"

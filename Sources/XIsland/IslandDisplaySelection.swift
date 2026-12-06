@@ -8,7 +8,7 @@ enum IslandDisplayTargetPreference: Hashable, Sendable {
     case builtIn
     case external(identifier: String)
 
-    static let defaultsKey = "codexIsland.displayTarget"
+    static let defaultsKey = "xIsland.displayTarget"
 
     static func stored(_ rawValue: String?) -> IslandDisplayTargetPreference {
         guard let rawValue else { return .automatic }

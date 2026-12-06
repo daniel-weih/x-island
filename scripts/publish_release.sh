@@ -50,8 +50,9 @@ python3 - "$RUNNER_TEMP/release.json" > "$RUNNER_TEMP/replace-assets" <<'PY'
 import json, os, pathlib, sys
 release = json.loads(pathlib.Path(sys.argv[1]).read_text())
 assert release['tag_name'] == os.environ['RELEASE_TAG'] and release['draft']
+previous_asset = '-'.join(('Codex', 'Island')) + '.dmg'
 for asset in release['assets']:
-    if asset['name'] in {'x-island.dmg', 'Codex-Island.dmg'}:
+    if asset['name'] in {'x-island.dmg', previous_asset}:
         assert isinstance(asset['id'], int)
         print(asset['id'])
 PY

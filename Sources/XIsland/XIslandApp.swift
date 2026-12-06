@@ -1,7 +1,7 @@
 import AppKit
 
 @main
-enum CodexIslandApp {
+enum XIslandApp {
     @MainActor
     static func main() {
         if CommandLine.arguments.dropFirst() == ["--agy-activity-hook"] {

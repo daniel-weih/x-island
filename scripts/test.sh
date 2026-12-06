@@ -13,28 +13,29 @@ MODULE_CACHE="$ROOT_DIR/.build/test-module-cache"
 "$ROOT_DIR/scripts/test-installer.sh"
 
 mkdir -p "$OUTPUT_DIR"
-mkdir -p "$OUTPUT_DIR/x-island_CodexIsland.bundle"
-cp "$ROOT_DIR/Sources/CodexIsland/Resources/ModelTokenPrices.json" "$OUTPUT_DIR/x-island_CodexIsland.bundle/"
+mkdir -p "$OUTPUT_DIR/x-island_XIsland.bundle"
+cp "$ROOT_DIR/Sources/XIsland/Resources/ModelTokenPrices.json" "$OUTPUT_DIR/x-island_XIsland.bundle/"
 mkdir -p "$SCREENSHOT_OUTPUT_DIR"
 swiftc \
     -module-cache-path "$MODULE_CACHE" \
     -parse-as-library \
-    "$ROOT_DIR/Sources/CodexIsland/CodexModels.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/AppResources.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexModelConfiguration.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/IslandLanguage.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/IslandPopoverContent.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/IslandDisplaySelection.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexUsageTimeline.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexExecutableLocator.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexLauncher.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/LaunchAtLoginSetting.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexStatusPayloadParser.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexRolloutLineReader.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexThreadSettingsReader.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexThreadServiceTierReader.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexThreadActivityReader.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexDailyTokenUsageReader.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexModels.swift" \
+    "$ROOT_DIR/Sources/XIsland/AppResources.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexModelConfiguration.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandLanguage.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandPopoverContent.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandDisplaySelection.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexUsageTimeline.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexExecutableLocator.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexLauncher.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandIdentity.swift" \
+    "$ROOT_DIR/Sources/XIsland/LaunchAtLoginSetting.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexStatusPayloadParser.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexRolloutLineReader.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexThreadSettingsReader.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexThreadServiceTierReader.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexThreadActivityReader.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexDailyTokenUsageReader.swift" \
     "$ROOT_DIR/Tests/ParserChecks/main.swift" \
     -o "$OUTPUT"
 
@@ -43,7 +44,7 @@ swiftc \
 swiftc \
     -module-cache-path "$MODULE_CACHE" \
     -parse-as-library \
-    "$ROOT_DIR/Sources/CodexIsland/IslandScreenshotService.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandScreenshotService.swift" \
     "$ROOT_DIR/Tests/ScreenshotChecks/main.swift" \
     -o "$SCREENSHOT_OUTPUT"
 

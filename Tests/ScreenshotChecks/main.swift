@@ -19,7 +19,7 @@ struct ScreenshotChecks {
     static func main() {
         let pasteboard = NSPasteboard(
             name: NSPasteboard.Name(
-                "com.codex-island.screenshot-checks.\(UUID().uuidString)"
+                "com.x-island.screenshot-checks.\(UUID().uuidString)"
             )
         )
         defer { pasteboard.releaseGlobally() }

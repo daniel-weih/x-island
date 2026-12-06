@@ -27,7 +27,7 @@ def copy(source, target):
 if command in ("package_app.sh", "package_installer.sh"):
     if failure == "build":
         sys.exit(1)
-    app = Path(os.environ["CODEX_ISLAND_APP_DIR"] if command == "package_app.sh" else arguments[0])
+    app = Path(os.environ["X_ISLAND_APP_DIR"] if command == "package_app.sh" else arguments[0])
     executable = app / "Contents/MacOS" / ("x-island" if command == "package_app.sh" else "Install x-island")
     executable.parent.mkdir(parents=True)
     executable.write_text("#!/bin/sh\nexit 0\n")
@@ -62,7 +62,7 @@ elif command == "mv":
 
 
 def check(name, *, failure=None, final_directory=False, symlink_dist=False):
-    with tempfile.TemporaryDirectory(prefix="codex-island-packaging-check-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="x-island-packaging-check-") as temporary:
         root = Path(temporary).resolve()
         scripts = root / "scripts"
         scripts.mkdir()
@@ -76,7 +76,7 @@ def check(name, *, failure=None, final_directory=False, symlink_dist=False):
             target.chmod(0o755)
         packaging = root / "Packaging"
         packaging.mkdir()
-        (packaging / "CodexIslandDMG.icns").write_bytes(b"fixture icon")
+        (packaging / "XIslandDMG.icns").write_bytes(b"fixture icon")
         dist = root / "dist"
         if symlink_dist:
             outside = root / "outside"
@@ -108,7 +108,7 @@ def check(name, *, failure=None, final_directory=False, symlink_dist=False):
             assert not (dist / "stale-build").exists(), "successful packaging cleans stale non-DMG outputs"
             assert result.stdout.strip() == str(final), f"successful packaging reports the final DMG: {result.stdout!r}"
         assert (dist / "older.dmg").read_bytes() == b"older artifact", f"{name}: older DMG was changed"
-        assert not list(dist.glob(".codex-island-publish.*")), f"{name}: publication staging was not cleaned"
+        assert not list(dist.glob(".x-island-publish.*")), f"{name}: publication staging was not cleaned"
         print(f"PASS {name}", flush=True)
 
 

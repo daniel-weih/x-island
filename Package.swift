@@ -8,11 +8,11 @@ let package = Package(
         .macOS(.v13)
     ],
     products: [
-        .executable(name: "x-island", targets: ["CodexIsland"])
+        .executable(name: "x-island", targets: ["XIsland"])
     ],
     targets: [
         .executableTarget(
-            name: "CodexIsland",
+            name: "XIsland",
             resources: [
                 .process("Resources")
             ]

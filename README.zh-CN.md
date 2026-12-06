@@ -10,7 +10,7 @@ Codex 的账户、用量和会话索引来自本机 `codex app-server` 的只读
 
 在岛内打开「模型评分与价格」。应用读取 OpenAI 和 Google 的标准 API 美元价格、本地 Codex `model/list` 目录和 Artificial Analysis（AA）评分，不调用模型。可在设置中选择 1～365 天的更新周期，也可「立即刷新」。应用在启动、唤醒和运行期间每分钟检查是否到期。自动刷新失败后，下次仍按设置的周期执行，重启沿用原计划。提前手动刷新成功会重新计算周期，失败则保留原定日期。
 
-可写配置位于 `~/Library/Application Support/CodexIsland/CodexConfiguration.json`，保存模型目录、官方费率、AA 评分和更新周期。模型名单来自当前账号的 Codex 目录。内置费率提供首次运行的数据，也会在升级时补齐缺失的费率。刷新失败时保留上次有效数据。
+可写配置位于 `~/Library/Application Support/x-island/CodexConfiguration.json`，保存模型目录、官方费率、AA 评分和更新周期。模型名单来自当前账号的 Codex 目录。内置费率提供首次运行的数据，也会在升级时补齐缺失的费率。刷新失败时保留上次有效数据。
 
 旧版定期分析重置公告的功能已移除。主界面仍显示账户接口提供的下次重置时间和可用重置次数；配置自动更新不会创建模型分析会话。
 
@@ -107,7 +107,7 @@ DMG 构建并校验成功后，`dist` 只保留 DMG 文件，清除本次临时�
 
 ### AGY 执行状态
 
-首次使用时，将 x-island 安装到「应用程序」，然后运行以下命令注册附带的 Antigravity CLI 插件。升级时，x-island 启动后会更新旧版随包附带的活动钩子和插件显示名。
+首次使用时，将 x-island 安装到「应用程序」，然后运行以下命令注册附带的 Antigravity CLI 插件。升级时，x-island 会将已安装的插件迁移到 `x-island-activity`，更新钩子的应用路径并保留自定义命令。
 
 ```bash
 agy plugin install "/Applications/x-island.app/Contents/Resources/AgyActivityPlugin"
@@ -196,7 +196,7 @@ swift run x-island --render-preview dist/previews
 
 本地 rollout 解析使用滚动内存缓存：未变化的文件只检查元数据，追加内容只从上次文件末尾继续读取，跨小时或日期时仅裁剪过期桶，不再重新扫描最近 30 天。Codex 今日柱使用本机结果，历史日用量结合账户汇总与本机日志。最近会话列表、执行状态、累计词元和分时用量每秒刷新，本地全量会话索引每 15 秒刷新，额度每 5 分钟轮询，账户统计使用 5 分钟缓存，Profile 身份使用 15 分钟缓存。退出应用时子进程会一并结束。
 
-Antigravity 的账户信息和额度通过本机 `agy` CLI 获取。程序优先读取状态行中的数据，必要时用 `agy usage --json` 查询额度。词元用量来自 `~/.gemini/antigravity-cli/brain` 下的本机日志，会话标题来自 `conversation_summaries.db`，上下文用量来自本机 `conversations` 数据库。可选的活动插件将临时会话标记写入 `~/Library/Caches/CodexIsland/agy-activity`。升级时，x-island 更新已安装插件的随包钩子和显示名，并保留插件注册和自定义命令。
+Antigravity 的账户信息和额度通过本机 `agy` CLI 获取。程序优先读取状态行中的数据，必要时用 `agy usage --json` 查询额度。词元用量来自 `~/.gemini/antigravity-cli/brain` 下的本机日志，会话标题来自 `conversation_summaries.db`，上下文用量来自本机 `conversations` 数据库。可选的活动插件将临时会话标记写入 `~/Library/Caches/x-island/agy-activity`。
 
 ## 第三方素材
 

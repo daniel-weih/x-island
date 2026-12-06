@@ -57,7 +57,7 @@ final class CodexAppServerClient: @unchecked Sendable {
     var onNotification: NotificationHandler?
     var onConnectionChanged: ConnectionHandler?
 
-    private let queue = DispatchQueue(label: "com.codexisland.app.app-server")
+    private let queue = DispatchQueue(label: "com.xisland.app.app-server")
     private var process: Process?
     private var inputPipe: Pipe?
     private var outputPipe: Pipe?
@@ -78,7 +78,7 @@ final class CodexAppServerClient: @unchecked Sendable {
         IslandChildProcesses.shared.shutdown()
     }
 
-    init(clientName: String = "codex_island") {
+    init(clientName: String = "x_island") {
         self.clientName = clientName
     }
 

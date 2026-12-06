@@ -2,23 +2,25 @@
 set -euo pipefail
 ROOT_DIR="${0:A:h:h}"
 OUTPUT_DIR="$ROOT_DIR/.build/configuration-checks"
-mkdir -p "$OUTPUT_DIR/x-island_CodexIsland.bundle"
-cp "$ROOT_DIR/Sources/CodexIsland/Resources/ModelTokenPrices.json" "$OUTPUT_DIR/x-island_CodexIsland.bundle/"
+mkdir -p "$OUTPUT_DIR/x-island_XIsland.bundle"
+cp "$ROOT_DIR/Sources/XIsland/Resources/ModelTokenPrices.json" "$OUTPUT_DIR/x-island_XIsland.bundle/"
 RUNTIME_SDK="${SDKROOT:-$(xcrun --show-sdk-path)}"
 export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$OUTPUT_DIR/ModuleCache}"
 swiftc -sdk "$RUNTIME_SDK" -parse-as-library \
-    "$ROOT_DIR/Sources/CodexIsland/CodexModels.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/AppResources.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexModelConfiguration.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexExecutableLocator.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexAppServerClient.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexStatusPayloadParser.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexRolloutLineReader.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexThreadSettingsReader.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexConfigurationRefresh.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexArtificialAnalysis.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/CodexConfigurationService.swift" \
-    "$ROOT_DIR/Sources/CodexIsland/IslandNavigation.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexModels.swift" \
+    "$ROOT_DIR/Sources/XIsland/AppResources.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexModelConfiguration.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexExecutableLocator.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexAppServerClient.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexStatusPayloadParser.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexRolloutLineReader.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexThreadSettingsReader.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexConfigurationRefresh.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexArtificialAnalysis.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandIdentity.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandDataMigration.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexConfigurationService.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandNavigation.swift" \
     "$ROOT_DIR/Tests/ConfigurationChecks/main.swift" \
     -o "$OUTPUT_DIR/ConfigurationChecks"
 

@@ -92,7 +92,7 @@ enum CodexExecutableLocator {
     ) -> (executable: String, path: String)? {
         guard timeout.isFinite, timeout > 0 else { return nil }
         let fm = FileManager.default
-        let resultURL = fm.temporaryDirectory.appendingPathComponent("codex-island-cli-\(UUID().uuidString)")
+        let resultURL = fm.temporaryDirectory.appendingPathComponent("x-island-cli-\(UUID().uuidString)")
         guard fm.createFile(atPath: resultURL.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
             return nil
         }
@@ -109,7 +109,7 @@ enum CodexExecutableLocator {
             ? #"cli_path=$(command -v codex) || exit 1; builtin printf '%s\0%s\0' "$cli_path" "$PATH" > "$1""#
             : #"builtin printf '\0%s\0' "$PATH" > "$1""#
         process.arguments = ["-lc", command,
-                             "codex-island-locate", resultURL.path]
+                             "x-island-locate", resultURL.path]
         process.environment = environment
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice

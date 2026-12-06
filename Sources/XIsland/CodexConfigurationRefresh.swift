@@ -129,7 +129,7 @@ enum CodexConfigurationRefresh {
 
     static func listModels() async throws -> [CodexModelConfiguration.CatalogModel] {
         let startedAt = Date()
-        let client = CodexAppServerClient(clientName: "codex_island_catalog")
+        let client = CodexAppServerClient(clientName: "x_island_catalog")
         defer { client.stop() }
         return try await withTaskCancellationHandler(operation: {
             try await client.start()

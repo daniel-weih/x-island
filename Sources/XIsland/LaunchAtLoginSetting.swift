@@ -10,26 +10,43 @@ enum LaunchAtLoginPresentationState: Equatable {
     case disabled
     case enabled
     case updateFailed(isEnabled: Bool)
+    case readOnly(isEnabled: Bool)
 
     var isEnabled: Bool {
         switch self {
         case .enabled:
             return true
-        case .updateFailed(let isEnabled):
+        case .updateFailed(let isEnabled), .readOnly(let isEnabled):
             return isEnabled
         case .disabled:
             return false
         }
     }
+
+    var allowsChanges: Bool {
+        if case .readOnly = self { return false }
+        return true
+    }
 }
 
 struct LaunchAtLoginBackend {
-    private static let appBundleIdentifier = "com.codexisland.app"
+    private static let appBundleIdentifier = IslandIdentity.bundleIdentifier
     private static let launchAgentLabel = "\(appBundleIdentifier).login-item"
+    private static let previousAgentLabel = "\(PreviousIslandIdentity.bundleIdentifier).login-item"
 
     let readStatus: () -> LaunchAtLoginServiceStatus
     let register: () throws -> Void
     let unregister: () throws -> Void
+    let allowsChanges: Bool
+
+    init(readStatus: @escaping () -> LaunchAtLoginServiceStatus,
+         register: @escaping () throws -> Void, unregister: @escaping () throws -> Void,
+         allowsChanges: Bool = true) {
+        self.readStatus = readStatus
+        self.register = register
+        self.unregister = unregister
+        self.allowsChanges = allowsChanges
+    }
 
     static var live: LaunchAtLoginBackend {
         let fileManager = FileManager.default
@@ -48,6 +65,7 @@ struct LaunchAtLoginBackend {
             appExecutableURL: appExecutableURL,
             bundleIdentifier: Bundle.main.bundleIdentifier
                 ?? appBundleIdentifier,
+            allowsChanges: !Bundle.main.isOnReadOnlyVolume,
             fileManager: fileManager
         )
     }
@@ -58,6 +76,7 @@ struct LaunchAtLoginBackend {
         appBundleURL: URL,
         appExecutableURL: URL,
         bundleIdentifier: String,
+        allowsChanges: Bool = true,
         fileManager: FileManager = .default
     ) -> LaunchAtLoginBackend {
         let normalizedAppURL = appBundleURL.standardizedFileURL
@@ -101,30 +120,29 @@ struct LaunchAtLoginBackend {
             return propertyList as? [String: Any]
         }
 
-        func isLegacyCodexIslandAgent(at url: URL) -> Bool {
+        func isLegacyAgent(at url: URL) -> Bool {
             guard let dictionary = propertyList(at: url) else { return false }
             let label = dictionary["Label"] as? String ?? ""
             // The dedicated label establishes ownership even after both the
             // application and the plist have moved or been renamed.
-            if label == launchAgentLabel { return true }
+            if label == launchAgentLabel || label == previousAgentLabel { return true }
             guard let arguments = dictionary["ProgramArguments"] as? [String] else { return false }
 
             func targetsApplication() -> Bool {
                 if arguments == programArguments || arguments == legacyProgramArguments { return true }
-                let bundleNames: Set<String> = [
-                    normalizedAppURL.lastPathComponent.lowercased(),
-                    "codex island.app", "codex-island.app", "codexisland.app"
+                let previousNames = [
+                    PreviousIslandIdentity.displayName.lowercased(),
+                    PreviousIslandIdentity.slug,
+                    PreviousIslandIdentity.storageName.lowercased()
                 ]
+                let bundleNames = Set(previousNames.map { "\($0).app" } + [normalizedAppURL.lastPathComponent.lowercased()])
                 if arguments.count == 3, arguments[0] == "/usr/bin/open", arguments[1] == "-g",
                    arguments[2].hasPrefix("/") {
                     return bundleNames.contains(URL(fileURLWithPath: arguments[2]).lastPathComponent.lowercased())
                 }
                 guard arguments.count == 1, arguments[0].hasPrefix("/") else { return false }
                 let target = URL(fileURLWithPath: arguments[0]).standardizedFileURL
-                let executableNames: Set<String> = [
-                    normalizedExecutableURL.lastPathComponent.lowercased(),
-                    "codex island", "codex-island", "codexisland"
-                ]
+                let executableNames = Set(previousNames + [normalizedExecutableURL.lastPathComponent.lowercased()])
                 return executableNames.contains(target.lastPathComponent.lowercased())
                     && target.deletingLastPathComponent().lastPathComponent == "MacOS"
                     && target.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == "Contents"
@@ -133,18 +151,22 @@ struct LaunchAtLoginBackend {
             }
             let identifiers = dictionary["AssociatedBundleIdentifiers"] as? [String] ?? []
             let legacyName = [label, url.deletingPathExtension().lastPathComponent].contains {
-                $0.lowercased().split(separator: ".").contains("codex-island")
+                let labelParts = $0.lowercased().split(separator: ".")
+                return labelParts.contains(Substring(PreviousIslandIdentity.slug))
+                    || labelParts.contains(Substring(IslandIdentity.name))
             }
             // Legacy names alone are insufficient: also require the known
             // direct-exec/open shape and an app target, without requiring that
             // the previous installation still exists. RunAtLoad is deliberately
             // not an ownership condition; explicit disable cleans inactive rows.
-            return targetsApplication() && (legacyName || identifiers.contains(bundleIdentifier))
+            return targetsApplication() && (
+                legacyName || identifiers.contains(bundleIdentifier) || identifiers.contains(PreviousIslandIdentity.bundleIdentifier)
+            )
         }
 
         return LaunchAtLoginBackend(
             readStatus: {
-                let legacy = legacyCandidates().filter(isLegacyCodexIslandAgent)
+                let legacy = legacyCandidates().filter(isLegacyAgent)
                 if let dictionary = propertyList(at: plistURL),
                    dictionary["Label"] as? String == launchAgentLabel,
                    dictionary["RunAtLoad"] as? Bool == true {
@@ -168,6 +190,7 @@ struct LaunchAtLoginBackend {
                 return .notRegistered
             },
             register: {
+                guard allowsChanges else { throw CocoaError(.fileWriteVolumeReadOnly) }
                 try fileManager.createDirectory(
                     at: plistURL.deletingLastPathComponent(),
                     withIntermediateDirectories: true
@@ -183,19 +206,21 @@ struct LaunchAtLoginBackend {
                     ofItemAtPath: plistURL.path
                 )
                 for legacyURL in legacyCandidates()
-                    where isLegacyCodexIslandAgent(at: legacyURL) {
+                    where isLegacyAgent(at: legacyURL) {
                     try fileManager.removeItem(at: legacyURL)
                 }
             },
             unregister: {
+                guard allowsChanges else { throw CocoaError(.fileWriteVolumeReadOnly) }
                 if fileManager.fileExists(atPath: plistURL.path) {
                     try fileManager.removeItem(at: plistURL)
                 }
                 for legacyURL in legacyCandidates()
-                    where isLegacyCodexIslandAgent(at: legacyURL) {
+                    where isLegacyAgent(at: legacyURL) {
                     try fileManager.removeItem(at: legacyURL)
                 }
-            }
+            },
+            allowsChanges: allowsChanges
         )
     }
 }
@@ -214,6 +239,10 @@ struct LaunchAtLoginSettingModel {
     }
 
     mutating func setEnabled(_ shouldEnable: Bool) {
+        guard backend.allowsChanges else {
+            refresh()
+            return
+        }
         let currentStatus = backend.readStatus()
 
         if shouldEnable, currentStatus == .enabled {
@@ -250,7 +279,11 @@ struct LaunchAtLoginSettingModel {
     private static func refreshedState(
         using backend: LaunchAtLoginBackend
     ) -> LaunchAtLoginPresentationState {
-        switch backend.readStatus() {
+        let status = backend.readStatus()
+        if !backend.allowsChanges {
+            return .readOnly(isEnabled: status != .notRegistered)
+        }
+        switch status {
         case .notRegistered:
             return .disabled
         case .enabled:

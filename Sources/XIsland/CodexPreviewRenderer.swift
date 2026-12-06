@@ -13,7 +13,7 @@ enum CodexPreviewRenderer {
             Date().addingTimeInterval(TimeInterval(days * 24 * 60 * 60))
         }
         let previewAvatarData = ProcessInfo.processInfo.environment[
-            "CODEX_ISLAND_PREVIEW_AVATAR_PATH"
+            "X_ISLAND_PREVIEW_AVATAR_PATH"
         ].flatMap { path in
             try? Data(contentsOf: URL(fileURLWithPath: path))
         } ?? defaultPreviewAvatarData()
@@ -862,7 +862,7 @@ enum CodexPreviewRenderer {
         )
 
         let configurationPreview = try previewConfiguration()
-        let configurationService = CodexConfigurationService(persistenceEnabled: false, initialConfiguration: configurationPreview)
+        let configurationService = CodexConfigurationService(storage: .inMemory, initialConfiguration: configurationPreview)
         for language in [IslandLanguagePreference.chinese, .english] {
             for page in [IslandPage.islandSettings, .modelInformation] {
                 let url = directory.appendingPathComponent("x-island-configuration-\(page.rawValue)-\(language.rawValue).png")
@@ -890,7 +890,7 @@ enum CodexPreviewRenderer {
             outputURLs.append(aaURL)
             var longestInterval = configurationPreview
             longestInterval?.updateIntervalDays = 365
-            let updateService = CodexConfigurationService(persistenceEnabled: false, initialConfiguration: longestInterval)
+            let updateService = CodexConfigurationService(storage: .inMemory, initialConfiguration: longestInterval)
             let updateURL = directory.appendingPathComponent("x-island-model-update-365-\(language.rawValue).png")
             let updateSize = CGSize(width: 472, height: IslandLayout.settingsRowHeight)
             try renderHostedView(CodexConfigurationUpdateCard(service: updateService, language: language, theme: .meituan)
@@ -950,7 +950,7 @@ enum CodexPreviewRenderer {
     }
 
     private static func previewConfiguration() throws -> CodexModelConfiguration? {
-        if let path = ProcessInfo.processInfo.environment["CODEX_ISLAND_PREVIEW_CONFIGURATION_PATH"] {
+        if let path = ProcessInfo.processInfo.environment["X_ISLAND_PREVIEW_CONFIGURATION_PATH"] {
             return try CodexModelConfiguration.decode(Data(contentsOf: URL(fileURLWithPath: path)))
         }
         guard var configuration = CodexModelConfiguration.bundled else { return nil }
@@ -1080,7 +1080,7 @@ enum CodexPreviewRenderer {
         var arguments = previousArguments
         if let enabled = previewSettingsEnabled {
             for key in ["statusAnimationsEnabled", "tokenConsumptionEffectEnabled", "completionSoundEnabled", "themeWatermarkEnabled"] {
-                arguments["codexIsland.\(key)"] = enabled
+                arguments["xIsland.\(key)"] = enabled
             }
             arguments[TaskSoundPlayer.completionVolumeKey] = TaskSoundPlayer.defaultCompletionVolume
         }

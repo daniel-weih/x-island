@@ -9,8 +9,8 @@ enum IslandPage: String, Equatable {
 
 @MainActor
 final class IslandNavigation: ObservableObject {
-    private static let activityChartKey = "codexIsland.activityChartExpanded"
-    private static let agyActivityChartKey = "codexIsland.agyActivityChartExpanded"
+    private static let activityChartKey = "xIsland.activityChartExpanded"
+    private static let agyActivityChartKey = "xIsland.agyActivityChartExpanded"
 
     @Published private(set) var page: IslandPage
     @Published private(set) var isActivityChartExpanded: Bool
@@ -20,19 +20,20 @@ final class IslandNavigation: ObservableObject {
     init(
         page: IslandPage = .dashboard,
         activityChartExpanded: Bool? = nil,
-        defaults: UserDefaults? = .standard
+        defaults: UserDefaults? = .standard,
+        persistPreferences: Bool = true
     ) {
         self.page = page
-        self.defaults = defaults
+        self.defaults = persistPreferences ? defaults : nil
         if let activityChartExpanded {
             isActivityChartExpanded = activityChartExpanded
         } else {
             let codexChartWasOpen = defaults?.bool(forKey: Self.activityChartKey) == true
             let agyChartWasOpen = defaults?.bool(forKey: Self.agyActivityChartKey) == true
             isActivityChartExpanded = codexChartWasOpen || agyChartWasOpen
-            if defaults?.object(forKey: Self.agyActivityChartKey) != nil {
-                defaults?.set(isActivityChartExpanded, forKey: Self.activityChartKey)
-                defaults?.removeObject(forKey: Self.agyActivityChartKey)
+            if self.defaults?.object(forKey: Self.agyActivityChartKey) != nil {
+                self.defaults?.set(isActivityChartExpanded, forKey: Self.activityChartKey)
+                self.defaults?.removeObject(forKey: Self.agyActivityChartKey)
             }
         }
     }

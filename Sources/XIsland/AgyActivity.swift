@@ -3,54 +3,80 @@ import Darwin
 import Foundation
 
 enum AgyActivity {
-    private static let pluginName = "codex-island-activity"
+    private static let pluginName = "x-island-activity"
+    private static let previousPluginName = "\(PreviousIslandIdentity.slug)-activity"
     static let installedExecutablePath = "/Applications/x-island.app/Contents/MacOS/x-island"
     static let directory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Caches/CodexIsland/agy-activity", isDirectory: true)
+        .appendingPathComponent("Library/Caches/x-island/agy-activity", isDirectory: true)
 
     static func upgradeInstalledPlugin(from bundledPlugin: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
-        let plugin = home.appendingPathComponent(".gemini/config/plugins/\(pluginName)", isDirectory: true)
-        guard let folder = try? plugin.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-              folder.isDirectory == true, folder.isSymbolicLink != true else { return }
+        let manager = FileManager.default
+        let plugins = home.appendingPathComponent(".gemini/config/plugins", isDirectory: true)
+        let previous = plugins.appendingPathComponent(previousPluginName, isDirectory: true)
+        let current = plugins.appendingPathComponent(pluginName, isDirectory: true)
+        guard !manager.fileExists(atPath: current.path),
+              let folder = try? previous.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              folder.isDirectory == true, folder.isSymbolicLink != true,
+              var installed = pluginObject(at: previous.appendingPathComponent("plugin.json")),
+              installed["name"] as? String == previousPluginName,
+              let bundled = pluginObject(at: bundledPlugin.appendingPathComponent("plugin.json")),
+              bundled["name"] as? String == pluginName,
+              var hooks = pluginObject(at: previous.appendingPathComponent("hooks.json")),
+              hooks[pluginName] == nil,
+              var events = hooks.removeValue(forKey: previousPluginName) as? [String: Any] else { return }
 
-        // Keep the installed plugin ID and any user-customized hook commands.
-        let installedHook = plugin.appendingPathComponent("hooks.json")
-        if let updated = try? String(contentsOf: bundledPlugin.appendingPathComponent("hooks.json"), encoding: .utf8) {
-            let previous = updated.replacingOccurrences(of: installedExecutablePath,
-                                                         with: "/Applications/Codex Island.app/Contents/MacOS/Codex Island")
-            if previous != updated, installedPluginFile(at: installedHook) == Data(previous.utf8) {
-                try? Data(updated.utf8).write(to: installedHook, options: .atomic)
-            }
-        }
-
-        let manifest = plugin.appendingPathComponent("plugin.json")
-        guard let installedData = installedPluginFile(at: manifest),
-              var installed = (try? JSONSerialization.jsonObject(with: installedData)) as? [String: Any],
-              installed["name"] as? String == pluginName,
-              let bundledData = try? Data(contentsOf: bundledPlugin.appendingPathComponent("plugin.json")),
-              let bundled = (try? JSONSerialization.jsonObject(with: bundledData)) as? [String: Any],
-              bundled["name"] as? String == pluginName else { return }
+        let previousDisplayName = PreviousIslandIdentity.displayName
+        let previousExecutable = "/Applications/\(previousDisplayName).app/Contents/MacOS/\(previousDisplayName)"
         let previousCopy = [
-            "displayName": "Codex Island Activity",
-            "description": "Shows local Antigravity CLI activity in Codex Island."
+            "displayName": "\(previousDisplayName) Activity",
+            "description": "Shows local Antigravity CLI activity in \(previousDisplayName)."
         ]
-        var changed = false
-        for (field, previous) in previousCopy {
-            if installed[field] as? String == previous, let updated = bundled[field] as? String, updated != previous {
+        installed["name"] = pluginName
+        for (field, original) in previousCopy {
+            if installed[field] as? String == original, let updated = bundled[field] as? String {
                 installed[field] = updated
-                changed = true
             }
         }
-        if changed, let updated = try? JSONSerialization.data(withJSONObject: installed, options: [.prettyPrinted, .sortedKeys]),
-           installedPluginFile(at: manifest) == installedData {
-            try? updated.write(to: manifest, options: .atomic)
+        for (event, value) in events {
+            guard var handlers = value as? [[String: Any]] else { continue }
+            for index in handlers.indices {
+                if let command = handlers[index]["command"] as? String {
+                    handlers[index]["command"] = command.replacingOccurrences(of: previousExecutable, with: installedExecutablePath)
+                }
+            }
+            events[event] = handlers
+        }
+        hooks[pluginName] = events
+
+        let staging = plugins.appendingPathComponent(".x-island-activity-update-\(UUID().uuidString)", isDirectory: true)
+        let candidate = staging.appendingPathComponent("candidate")
+        let backup = staging.appendingPathComponent("previous")
+        do {
+            try manager.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            var keepBackup = false
+            defer { if !keepBackup { try? manager.removeItem(at: staging) } }
+            try manager.copyItem(at: previous, to: candidate)
+            for (name, object) in [("plugin.json", installed), ("hooks.json", hooks)] {
+                let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+                try data.write(to: candidate.appendingPathComponent(name), options: .atomic)
+            }
+            try manager.moveItem(at: previous, to: backup)
+            do {
+                try manager.moveItem(at: candidate, to: current)
+            } catch {
+                do { try manager.moveItem(at: backup, to: previous) }
+                catch { keepBackup = true }
+            }
+        } catch {
+            // Optional AGY integration can retry on the next launch.
         }
     }
 
-    private static func installedPluginFile(at url: URL) -> Data? {
+    private static func pluginObject(at url: URL) -> [String: Any]? {
         guard let file = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-              file.isRegularFile == true, file.isSymbolicLink != true, let size = file.fileSize, size <= 8192 else { return nil }
-        return try? Data(contentsOf: url)
+              file.isRegularFile == true, file.isSymbolicLink != true, let size = file.fileSize, size <= 8192,
+              let data = try? Data(contentsOf: url) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
     struct Session: Equatable, Identifiable, Sendable {

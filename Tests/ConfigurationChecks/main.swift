@@ -29,7 +29,7 @@ struct ConfigurationChecks {
         navigation.back()
         precondition(navigation.page == .dashboard)
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
-        var base = try CodexModelConfiguration.decode(Data(contentsOf: root.appendingPathComponent("Sources/CodexIsland/Resources/ModelTokenPrices.json")))
+        var base = try CodexModelConfiguration.decode(Data(contentsOf: root.appendingPathComponent("Sources/XIsland/Resources/ModelTokenPrices.json")))
         base.catalog = [
             .init(id: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", reasoningEfforts: ["high"], serviceTiers: ["priority"]),
             .init(id: "gpt-6.1-terra", displayName: "GPT-6.1 Terra", reasoningEfforts: ["high"], serviceTiers: []),
@@ -247,6 +247,27 @@ struct ConfigurationChecks {
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("config.json")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let support = folder.appendingPathComponent("Application Support")
+        let previousConfig = support.appendingPathComponent(PreviousIslandIdentity.storageName)
+            .appendingPathComponent("CodexConfiguration.json")
+        try FileManager.default.createDirectory(at: previousConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var savedConfiguration = base
+        savedConfiguration.updateIntervalDays = 13
+        savedConfiguration.refreshIntervalStartedAt = now
+        let savedBytes = try JSONEncoder().encode(savedConfiguration)
+        try savedBytes.write(to: previousConfig)
+        let readOnlyURL = IslandDataMigration.configurationURLForLaunch(in: support, allowMigration: false)
+        let readOnly = CodexConfigurationService(storage: .readOnly, fileURL: readOnlyURL,
+                                                 readModelCache: { nil }, clock: { now })
+        precondition(readOnlyURL.path == previousConfig.path && readOnly.intervalDays == 13)
+        readOnly.start()
+        readOnly.setIntervalDays(14)
+        readOnly.stop()
+        let previousBytes = try Data(contentsOf: previousConfig)
+        precondition(readOnly.intervalDays == 14 && previousBytes == savedBytes)
+        let newConfig = IslandDataMigration.configurationURL(in: support)
+        precondition(!FileManager.default.fileExists(atPath: newConfig.path))
+
         // The old credit cache must migrate without ever displaying credits as dollars.
         var oldCredits = legacyJSON
         oldCredits["schemaVersion"] = 1

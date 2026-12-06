@@ -36,7 +36,7 @@ enum InstallerDiskImageEjector {
         let worker = Process()
         worker.executableURL = URL(fileURLWithPath: "/bin/sh")
         worker.currentDirectoryURL = URL(fileURLWithPath: "/")
-        worker.arguments = ["-c", workerScript, "codex-island-eject",
+        worker.arguments = ["-c", workerScript, "x-island-eject",
                             target.mountPoint.path, target.volumeUUID, String(getpid())]
         worker.standardInput = FileHandle.nullDevice
         worker.standardOutput = FileHandle.nullDevice
@@ -46,7 +46,7 @@ enum InstallerDiskImageEjector {
 
     private static func diskInformation(at volume: URL) throws -> Data {
         let fm = FileManager.default
-        let outputURL = fm.temporaryDirectory.appendingPathComponent("codex-island-disk-info-\(UUID().uuidString)")
+        let outputURL = fm.temporaryDirectory.appendingPathComponent("x-island-disk-info-\(UUID().uuidString)")
         guard fm.createFile(atPath: outputURL.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
             throw InstallationError(message: "Could not inspect the installer disk image")
         }

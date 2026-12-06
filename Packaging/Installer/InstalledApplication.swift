@@ -3,7 +3,8 @@ import AppKit
 enum InstalledApplication {
     static func stop(at destination: URL) throws {
         let path = destination.resolvingSymlinksInPath().path
-        let applications = NSRunningApplication.runningApplications(withBundleIdentifier: AppInstaller.bundleIdentifier)
+        let applications = [AppInstaller.bundleIdentifier, PreviousIslandIdentity.bundleIdentifier]
+            .flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
             .filter { $0.bundleURL?.resolvingSymlinksInPath().path == path }
         for application in applications { application.terminate() }
         let deadline = Date().addingTimeInterval(8)
@@ -44,9 +45,11 @@ enum InstalledApplication {
 
     static func openingError(destination: URL, applicationURL: URL?, isTerminated: Bool, underlyingError: Error?) -> Error? {
         if let underlyingError { return underlyingError }
+        // A destination URL created before installation can lack the trailing slash
+        // that Launch Services returns for the same installed bundle.
         guard !isTerminated, let applicationURL, applicationURL.isFileURL,
-              applicationURL.standardizedFileURL.resolvingSymlinksInPath()
-                == destination.standardizedFileURL.resolvingSymlinksInPath() else {
+              applicationURL.standardizedFileURL.resolvingSymlinksInPath().path
+                == destination.standardizedFileURL.resolvingSymlinksInPath().path else {
             return InstallationError(message: InstallerText.choose(
                 "未能正常打开刚安装的 x-island。", "The newly installed x-island could not be opened."))
         }

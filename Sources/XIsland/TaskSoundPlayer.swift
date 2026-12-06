@@ -2,7 +2,7 @@ import AppKit
 
 @MainActor
 enum TaskSoundPlayer {
-    nonisolated static let completionVolumeKey = "codexIsland.completionSoundVolume"
+    nonisolated static let completionVolumeKey = "xIsland.completionSoundVolume"
     nonisolated static let defaultCompletionVolume = 0.20
     nonisolated static let completionVolumeRange = 0.0 ... 1.0
 

@@ -16,10 +16,10 @@ struct InstallationError: LocalizedError {
 /// The old app remains in place until a fully validated copy is ready. On an
 /// update, renamex_np swaps both directories atomically on the same volume.
 struct AppInstaller {
-    static let bundleIdentifier = "com.codexisland.app"
-    static let executableName = "x-island"
+    static let bundleIdentifier = IslandIdentity.bundleIdentifier
+    static let executableName = IslandIdentity.name
     static let appName = "\(executableName).app"
-    static let previousExecutableName = "Codex Island"
+    static let previousExecutableName = PreviousIslandIdentity.displayName
     static let previousAppName = "\(previousExecutableName).app"
 
     struct Identity: Equatable {
@@ -76,7 +76,7 @@ struct AppInstaller {
                 return .alreadyInstalled
             }
         }
-        let staging = parent.appendingPathComponent(".codex-island-install-\(UUID().uuidString)", isDirectory: true)
+        let staging = parent.appendingPathComponent(".x-island-install-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false,
                                attributes: [.posixPermissions: 0o700])
         let candidate = staging.appendingPathComponent(Self.appName, isDirectory: true)
@@ -199,20 +199,22 @@ struct AppInstaller {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: url.path])
         }
         // Recognize the existing bundle even if its executable needs repair.
-        _ = try bundleExecutable(url, requireExecutable: false, acceptingPreviousName: true)
+        _ = try bundleExecutable(url, requireExecutable: false, acceptingPreviousIdentity: true)
         return Identity(device: info.st_dev, inode: info.st_ino)
     }
 
     static func bundleExecutable(_ app: URL, requireExecutable: Bool = true,
-                                 acceptingPreviousName: Bool = false) throws -> URL {
+                                 acceptingPreviousIdentity: Bool = false) throws -> URL {
         let values = try app.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard values.isDirectory == true, values.isSymbolicLink != true,
               let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
               let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
-              info["CFBundleIdentifier"] as? String == bundleIdentifier,
+              let identifier = info["CFBundleIdentifier"] as? String,
               info["CFBundlePackageType"] as? String == "APPL",
               let name = info["CFBundleExecutable"] as? String,
-              name == executableName || (acceptingPreviousName && name == previousExecutableName) else {
+              (identifier == bundleIdentifier && name == executableName)
+                || (acceptingPreviousIdentity && identifier == PreviousIslandIdentity.bundleIdentifier
+                    && (name == executableName || name == previousExecutableName)) else {
             throw InstallationError(message: InstallerText.choose(
                 "这不是有效的 x-island 应用：\n\(app.path)", "This is not a valid x-island application:\n\(app.path)"))
         }

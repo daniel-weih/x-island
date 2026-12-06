@@ -35,19 +35,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        let installedExecutable = URL(fileURLWithPath: AgyActivity.installedExecutablePath)
-        if Bundle.main.executableURL?.resolvingSymlinksInPath() == installedExecutable.resolvingSymlinksInPath(),
-           let resources = Bundle.main.resourceURL {
-            AgyActivity.upgradeInstalledPlugin(from: resources.appendingPathComponent("AgyActivityPlugin", isDirectory: true))
-        }
+        let canPersistSettings = !Bundle.main.isOnReadOnlyVolume
+        if canPersistSettings {
+            let installedExecutable = URL(fileURLWithPath: AgyActivity.installedExecutablePath)
+            if Bundle.main.executableURL?.resolvingSymlinksInPath() == installedExecutable.resolvingSymlinksInPath(),
+               let resources = Bundle.main.resourceURL {
+                AgyActivity.upgradeInstalledPlugin(from: resources.appendingPathComponent("AgyActivityPlugin", isDirectory: true))
+            }
 
-        for key in ["remainingShowsCredits", "tokenChartShowsActual", "tokenChartShowsBilled"] {
-            UserDefaults.standard.removeObject(forKey: "codexIsland.\(key)")
+            if Bundle.main.bundleIdentifier == IslandIdentity.bundleIdentifier {
+                IslandDataMigration.migratePreferences()
+            } else if Bundle.main.bundleIdentifier == nil {
+                IslandDataMigration.migratePreferences(previousDomain: PreviousIslandIdentity.storageName,
+                                                       currentDomain: ProcessInfo.processInfo.processName)
+            }
+            for key in ["remainingShowsCredits", "tokenChartShowsActual", "tokenChartShowsBilled"] {
+                UserDefaults.standard.removeObject(forKey: "\(IslandIdentity.preferencePrefix)\(key)")
+            }
         }
 
         let viewModel = CodexStatusViewModel()
-        let configurationService = CodexConfigurationService()
-        let navigation = IslandNavigation()
+        let configurationURL = IslandDataMigration.configurationURLForLaunch(allowMigration: canPersistSettings)
+        let configurationService = CodexConfigurationService(
+            storage: canPersistSettings ? .readWrite : .readOnly,
+            fileURL: configurationURL
+        )
+        let navigation = IslandNavigation(persistPreferences: canPersistSettings)
         let panelController = IslandPanelController(viewModel: viewModel, configurationService: configurationService, navigation: navigation)
 
         self.viewModel = viewModel

@@ -6,13 +6,13 @@ ROOT_DIR="${0:A:h:h}"
 cd "$ROOT_DIR"
 
 BUILD_ARGS=(-c release "$@")
-if [[ -n "${CODEX_ISLAND_BUILD_DIR:-}" ]]; then
-    BUILD_ARGS+=(--scratch-path "$CODEX_ISLAND_BUILD_DIR")
+if [[ -n "${X_ISLAND_BUILD_DIR:-}" ]]; then
+    BUILD_ARGS+=(--scratch-path "$X_ISLAND_BUILD_DIR")
 fi
 swift build "${BUILD_ARGS[@]}" >&2
 BIN_DIR="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)"
-APP_DIR="${CODEX_ISLAND_APP_DIR:-$ROOT_DIR/dist/x-island.app}"
-RESOURCE_BUNDLE="$BIN_DIR/x-island_CodexIsland.bundle"
+APP_DIR="${X_ISLAND_APP_DIR:-$ROOT_DIR/dist/x-island.app}"
+RESOURCE_BUNDLE="$BIN_DIR/x-island_XIsland.bundle"
 
 if [[ ! -d "$RESOURCE_BUNDLE" ]]; then
     echo "Missing SwiftPM resource bundle: $RESOURCE_BUNDLE" >&2
@@ -24,7 +24,7 @@ mkdir -p "$APP_DIR/Contents/MacOS"
 mkdir -p "$APP_DIR/Contents/Resources"
 install -m 755 "$BIN_DIR/x-island" "$APP_DIR/Contents/MacOS/x-island"
 install -m 644 "$ROOT_DIR/Packaging/Info.plist" "$APP_DIR/Contents/Info.plist"
-install -m 644 "$ROOT_DIR/Packaging/CodexIsland.icns" "$APP_DIR/Contents/Resources/CodexIsland.icns"
+install -m 644 "$ROOT_DIR/Packaging/XIsland.icns" "$APP_DIR/Contents/Resources/XIsland.icns"
 install -m 644 "$ROOT_DIR/THIRD_PARTY_NOTICES.md" "$APP_DIR/Contents/Resources/THIRD_PARTY_NOTICES.md"
 mkdir -p "$APP_DIR/Contents/Resources/ThirdPartyLicenses"
 install -m 644 "$ROOT_DIR/ThirdPartyLicenses/Ping-Island-Apache-2.0.txt" \
@@ -32,7 +32,7 @@ install -m 644 "$ROOT_DIR/ThirdPartyLicenses/Ping-Island-Apache-2.0.txt" \
 
 /usr/bin/ditto \
     "$RESOURCE_BUNDLE" \
-    "$APP_DIR/Contents/Resources/x-island_CodexIsland.bundle"
+    "$APP_DIR/Contents/Resources/x-island_XIsland.bundle"
 /usr/bin/ditto "$ROOT_DIR/Packaging/AgyActivityPlugin" "$APP_DIR/Contents/Resources/AgyActivityPlugin"
 
 # Swift release binaries retain local source paths in debug symbols. Strip them

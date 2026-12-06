@@ -8,7 +8,7 @@ enum IslandColorTheme: String, CaseIterable, Identifiable {
     case tencent
     case tsinghua
 
-    static let storageKey = "codexIsland.colorTheme"
+    static let storageKey = "xIsland.colorTheme"
 
     var id: String { rawValue }
 

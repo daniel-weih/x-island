@@ -28,6 +28,7 @@ struct ParserChecks {
         checkDisplayTargetResolution()
         checkLaunchAtLoginSetting()
         checkLegacyLaunchAgentCleanup()
+        checkReadOnlyLaunchAtLogin()
         checkCodexExecutableLocator()
         checkThreadDeepLinks()
         checkUsageTimeline()
@@ -122,7 +123,7 @@ struct ParserChecks {
 
     private static func checkProtocolStateRegressions() {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codex-island-protocol-\(UUID().uuidString)")
+            .appendingPathComponent("x-island-protocol-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -281,7 +282,7 @@ struct ParserChecks {
         expect(timeline.first?.tokens == .max, "duplicate date totals saturate without crashing")
 
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codex-island-review-boundaries-\(UUID().uuidString)")
+            .appendingPathComponent("x-island-review-boundaries-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -368,7 +369,7 @@ struct ParserChecks {
 
     private static func checkCodexExecutableLocator() {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("codex-island-cli-checks-\(UUID().uuidString) space")
+        let root = fm.temporaryDirectory.appendingPathComponent("x-island-cli-checks-\(UUID().uuidString) space")
         defer { try? fm.removeItem(at: root) }
         do {
             let bin = root.appendingPathComponent("bin", isDirectory: true)
@@ -535,7 +536,7 @@ struct ParserChecks {
 
     private static func checkLargeRolloutRecords() {
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codex-island-large-log-\(UUID().uuidString)")
+            .appendingPathComponent("x-island-large-log-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -991,15 +992,18 @@ struct ParserChecks {
         let root = fm.temporaryDirectory.appendingPathComponent("island-legacy-agents-\(UUID())")
         defer { try? fm.removeItem(at: root) }
         let directory = root.appendingPathComponent("LaunchAgents")
-        let canonical = directory.appendingPathComponent("com.codexisland.app.login-item.plist")
-        let legacy = directory.appendingPathComponent("legacy.codex-island.login-item.plist")
-        let app = root.appendingPathComponent("Applications/Codex Island.app")
-        let oldApp = root.appendingPathComponent("deleted build/Codex Island.app")
-        let executable = app.appendingPathComponent("Contents/MacOS/Codex Island")
+        let canonical = directory.appendingPathComponent("com.xisland.app.login-item.plist")
+        let previousName = PreviousIslandIdentity.displayName
+        let previousSlug = PreviousIslandIdentity.slug
+        let legacyLabel = "legacy.\(previousSlug).login-item"
+        let legacy = directory.appendingPathComponent("\(legacyLabel).plist")
+        let app = root.appendingPathComponent("Applications/x-island.app")
+        let oldApp = root.appendingPathComponent("deleted build/\(previousName).app")
+        let executable = app.appendingPathComponent("Contents/MacOS/x-island")
         // Construct before any plists exist: inventory must stay live afterward.
         let backend = LaunchAtLoginBackend.launchAgent(
             plistURL: canonical, appBundleURL: app,
-            appExecutableURL: executable, bundleIdentifier: "com.codexisland.app"
+            appExecutableURL: executable, bundleIdentifier: "com.xisland.app"
         )
         func write(_ url: URL, label: String, arguments: [String], active: Bool = true) throws {
             try PropertyListSerialization.data(fromPropertyList: [
@@ -1010,10 +1014,10 @@ struct ParserChecks {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
             // Similar names or paths alone cannot establish ownership.
             let unrelated = [
-                ("codex-island-helper.plist", "example.codex-island-helper", ["/usr/bin/true"]),
+                ("\(previousSlug)-helper.plist", "example.\(previousSlug)-helper", ["/usr/bin/true"]),
                 ("other.plist", "example.other", ["/usr/bin/open", "-g", oldApp.path]),
-                ("example.codex-island.plist", "example.codex-island", ["/usr/bin/open", "-g", "/Applications/Other.app"]),
-                ("codex-island-wrapper.plist", "example.codex-island", ["/bin/sh", "-c", executable.path])
+                ("example.\(previousSlug).plist", "example.\(previousSlug)", ["/usr/bin/open", "-g", "/Applications/Other.app"]),
+                ("\(previousSlug)-wrapper.plist", "example.\(previousSlug)", ["/bin/sh", "-c", executable.path])
             ]
             for (name, label, args) in unrelated {
                 try write(directory.appendingPathComponent(name), label: label, arguments: args)
@@ -1022,9 +1026,9 @@ struct ParserChecks {
             expect(setting.state == .disabled, "unrelated launch jobs never enable the login switch")
             for arguments in [
                 ["/usr/bin/open", "-g", oldApp.path],
-                [oldApp.appendingPathComponent("Contents/MacOS/Codex Island").path]
+                [oldApp.appendingPathComponent("Contents/MacOS/\(previousName)").path]
             ] {
-                try write(legacy, label: "legacy.codex-island.login-item", arguments: arguments)
+                try write(legacy, label: legacyLabel, arguments: arguments)
                 expect(backend.readStatus() == .legacyRegistered,
                        "a renamed agent at a missing old installation is discovered after backend initialization")
                 setting.refresh()
@@ -1037,19 +1041,19 @@ struct ParserChecks {
                        "legacy migration targets the current executable")
 
                 // Old and current agents may coexist after an older build runs.
-                try write(legacy, label: "legacy.codex-island.login-item", arguments: arguments)
+                try write(legacy, label: legacyLabel, arguments: arguments)
                 expect(backend.readStatus() == .legacyRegistered,
                        "an enabled current agent does not hide a duplicate legacy registration")
                 setting.setEnabled(true)
                 expect(setting.state == .enabled && !fm.fileExists(atPath: legacy.path),
                        "enabling an already enabled setting still removes duplicate legacy jobs")
-                try write(legacy, label: "legacy.codex-island.login-item", arguments: arguments)
+                try write(legacy, label: legacyLabel, arguments: arguments)
                 setting.setEnabled(false)
                 expect(setting.state == .disabled && !fm.fileExists(atPath: canonical.path)
                        && !fm.fileExists(atPath: legacy.path),
                        "disable removes both current and relocated legacy registrations")
 
-                try write(legacy, label: "legacy.codex-island.login-item", arguments: arguments, active: false)
+                try write(legacy, label: legacyLabel, arguments: arguments, active: false)
                 setting.refresh()
                 expect(setting.state == .disabled && !fm.fileExists(atPath: canonical.path),
                        "refresh never enables an inactive legacy job")
@@ -1058,8 +1062,8 @@ struct ParserChecks {
                        "explicit disable cleans inactive legacy jobs at old paths too")
             }
             let renamed = directory.appendingPathComponent("renamed-registration.plist")
-            try write(renamed, label: "com.codexisland.app.login-item",
-                      arguments: [oldApp.appendingPathComponent("Contents/MacOS/Codex Island").path])
+            try write(renamed, label: "\(PreviousIslandIdentity.bundleIdentifier).login-item",
+                      arguments: [executable.path])
             setting.refresh()
             expect(setting.state == .enabled && !fm.fileExists(atPath: renamed.path),
                    "the app-owned label identifies an agent even when its filename has changed")
@@ -1073,20 +1077,66 @@ struct ParserChecks {
         }
     }
 
+    private static func checkReadOnlyLaunchAtLogin() {
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent("x-island-read-only-agent-\(UUID())")
+        defer { try? manager.removeItem(at: directory) }
+        let currentLabel = "\(IslandIdentity.bundleIdentifier).login-item"
+        let previousLabel = "\(PreviousIslandIdentity.bundleIdentifier).login-item"
+        let currentAgent = directory.appendingPathComponent("\(currentLabel).plist")
+        let mountedApp = URL(fileURLWithPath: "/Volumes/x-island/x-island.app", isDirectory: true)
+        let backend = LaunchAtLoginBackend.launchAgent(
+            plistURL: currentAgent, appBundleURL: mountedApp,
+            appExecutableURL: mountedApp.appendingPathComponent("Contents/MacOS/x-island"),
+            bundleIdentifier: IslandIdentity.bundleIdentifier, allowsChanges: false
+        )
+        do {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            for label in [currentLabel, previousLabel] {
+                let agent = directory.appendingPathComponent("\(label).plist")
+                let contents = try PropertyListSerialization.data(
+                    fromPropertyList: [
+                        "Label": label,
+                        "ProgramArguments": ["/Applications/x-island.app/Contents/MacOS/x-island"],
+                        "RunAtLoad": true
+                    ], format: .xml, options: 0
+                )
+                try contents.write(to: agent)
+                var setting = LaunchAtLoginSettingModel(backend: backend)
+                setting.refresh()
+                setting.setEnabled(false)
+                try? backend.register()
+                try? backend.unregister()
+                let saved = try Data(contentsOf: agent)
+                expect(setting.state == .readOnly(isEnabled: true) && !setting.state.allowsChanges,
+                       "the mounted app shows the existing login item with its control disabled")
+                expect(saved == contents && (label == currentLabel || !manager.fileExists(atPath: currentAgent.path)),
+                       "running on a read-only volume preserves the original login item")
+                try manager.removeItem(at: agent)
+            }
+            var setting = LaunchAtLoginSettingModel(backend: backend)
+            setting.setEnabled(true)
+            expect(setting.state == .readOnly(isEnabled: false) && !manager.fileExists(atPath: currentAgent.path),
+                   "the mounted app cannot create a login item")
+        } catch {
+            expect(false, "read-only login item: \(error.localizedDescription)")
+        }
+    }
+
     private static func checkLaunchAtLoginSetting() {
         let fileManager = FileManager.default
         let directory = fileManager.temporaryDirectory
-            .appendingPathComponent("codex-island-launch-agent-\(UUID().uuidString)")
+            .appendingPathComponent("x-island-launch-agent-\(UUID().uuidString)")
         let plistURL = directory
             .appendingPathComponent("Library/LaunchAgents")
-            .appendingPathComponent("com.codexisland.app.login-item.plist")
+            .appendingPathComponent("com.xisland.app.login-item.plist")
         let appBundleURL = URL(
             fileURLWithPath: "/Applications/x-island.app",
             isDirectory: true
         )
         let appExecutableURL = appBundleURL
             .appendingPathComponent("Contents/MacOS/x-island")
-        let bundleIdentifier = "com.codexisland.app"
+        let bundleIdentifier = "com.xisland.app"
         defer { try? fileManager.removeItem(at: directory) }
 
         let productionBackend = LaunchAtLoginBackend.launchAgent(
@@ -1129,7 +1179,7 @@ struct ParserChecks {
             expect(
                 propertyList?["AssociatedBundleIdentifiers"] as? [String]
                     == [bundleIdentifier],
-                "launch agent is associated with the Codex Island bundle"
+                "launch agent is associated with the x-island bundle"
             )
             expect(propertyList?["KeepAlive"] == nil, "launch agent never keeps or relaunches the app")
             expect(
@@ -1164,9 +1214,10 @@ struct ParserChecks {
         expect(productionSetting.state == .disabled, "repeated disable remains idempotent")
 
         do {
-            let previousAppURL = directory.appendingPathComponent("dist/Codex Island.app")
+            let previousName = PreviousIslandIdentity.displayName
+            let previousAppURL = directory.appendingPathComponent("dist/\(previousName).app")
             let previousExecutableURL = previousAppURL
-                .appendingPathComponent("Contents/MacOS/Codex Island")
+                .appendingPathComponent("Contents/MacOS/\(previousName)")
             for arguments in [
                 [previousExecutableURL.path],
                 ["/usr/bin/open", "-g", previousAppURL.path]
@@ -1276,12 +1327,12 @@ struct ParserChecks {
         expect(!fileManager.fileExists(atPath: plistURL.path), "migrated registration remains removable")
 
         let previousPlistURL = plistURL.deletingLastPathComponent()
-            .appendingPathComponent("legacy.codex-island.login-item.plist")
+            .appendingPathComponent("legacy.x-island.login-item.plist")
         do {
             let previousData = try PropertyListSerialization.data(
                 fromPropertyList: [
-                    "AssociatedBundleIdentifiers": ["legacy.codex-island"],
-                    "Label": "legacy.codex-island.login-item",
+                    "AssociatedBundleIdentifiers": ["legacy.x-island"],
+                    "Label": "legacy.x-island.login-item",
                     "ProgramArguments": [appExecutableURL.path],
                     "RunAtLoad": true
                 ],
@@ -1596,7 +1647,7 @@ struct ParserChecks {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codex-island-concurrent-usage-\(UUID().uuidString)")
+            .appendingPathComponent("x-island-concurrent-usage-\(UUID().uuidString)")
         defer {
             try? FileManager.default.removeItem(at: directory)
             CodexDailyTokenUsageReader.resetCacheForTesting()
@@ -1688,7 +1739,7 @@ struct ParserChecks {
         let timestamp = now.addingTimeInterval(-60)
         let formatter = ISO8601DateFormatter()
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codex-island-large-usage-settings-\(UUID().uuidString)")
+            .appendingPathComponent("x-island-large-usage-settings-\(UUID().uuidString)")
         defer {
             try? FileManager.default.removeItem(at: directory)
             CodexDailyTokenUsageReader.resetCacheForTesting()
@@ -2338,7 +2389,7 @@ struct ParserChecks {
 
     private static func checkPartiallyWrittenThreadSettings() {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codex-island-partial-settings-\(UUID().uuidString)")
+            .appendingPathComponent("x-island-partial-settings-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -2386,7 +2437,7 @@ struct ParserChecks {
 
     private static func checkThreadRequestServiceTiers() {
         let fm = FileManager.default
-        let directory = fm.temporaryDirectory.appendingPathComponent("codex-island-fast-\(UUID().uuidString)")
+        let directory = fm.temporaryDirectory.appendingPathComponent("x-island-fast-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: directory) }
         do {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -2893,7 +2944,7 @@ struct ParserChecks {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codex-island-daily-\(UUID().uuidString)")
+            .appendingPathComponent("x-island-daily-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(
             at: directory,
             withIntermediateDirectories: true

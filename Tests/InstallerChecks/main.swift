@@ -79,7 +79,8 @@ enum InstallerChecks {
         }
         try scenario("rename-previous-app", existing: false) { source, destination, installer in
             let previous = destination.deletingLastPathComponent().appendingPathComponent(AppInstaller.previousAppName)
-            try fixture(previous, marker: "previous", executableName: AppInstaller.previousExecutableName)
+            try fixture(previous, marker: "previous", id: PreviousIslandIdentity.bundleIdentifier,
+                        executableName: AppInstaller.previousExecutableName)
             var stopped = false
             installer.stopApplication = { url in
                 require(url.standardizedFileURL.path == previous.standardizedFileURL.path, "stop the app at its original path")
@@ -92,9 +93,20 @@ enum InstallerChecks {
             require(!fm.fileExists(atPath: previous.path), "remove the previous application path after upgrading")
             require(marker(source) == "new", "renaming the installation preserves the payload")
         }
+        try scenario("upgrade-previous-identifier", existing: false) { source, destination, installer in
+            try fixture(destination, marker: "previous", id: PreviousIslandIdentity.bundleIdentifier)
+            var stopped = false
+            installer.stopApplication = { url in
+                require(url.path == destination.path && marker(url) == "previous", "stop the older bundle at the current path")
+                stopped = true
+            }
+            try installer.install(from: source, to: destination)
+            require(stopped && marker(destination) == "new", "replace the installed bundle with the new identifier")
+        }
         try scenario("rollback-previous-name", existing: false) { source, destination, installer in
             let previous = destination.deletingLastPathComponent().appendingPathComponent(AppInstaller.previousAppName)
-            try fixture(previous, marker: "previous", executableName: AppInstaller.previousExecutableName)
+            try fixture(previous, marker: "previous", id: PreviousIslandIdentity.bundleIdentifier,
+                        executableName: AppInstaller.previousExecutableName)
             installer.rename = { from, to, flags in
                 if flags == UInt32(RENAME_EXCL) && to.standardizedFileURL.path == destination.standardizedFileURL.path {
                     throw injected
@@ -278,7 +290,7 @@ enum InstallerChecks {
         }
         // Every normal success/failure above must remove its own staging directory.
         let leftovers = fm.enumerator(at: root, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
-        require(!leftovers.contains { $0.lastPathComponent.hasPrefix(".codex-island-install-") }, "temporary files cleaned")
+        require(!leftovers.contains { $0.lastPathComponent.hasPrefix(".x-island-install-") }, "temporary files cleaned")
 
         try scenario("rollback-failed") { source, destination, installer in
             installer.validate = { if $0.resolvingSymlinksInPath().path == destination.resolvingSymlinksInPath().path { throw injected } }
@@ -290,7 +302,7 @@ enum InstallerChecks {
             }
             expectFailure { try installer.install(from: source, to: destination) }
             let staging = try fm.contentsOfDirectory(at: destination.deletingLastPathComponent(), includingPropertiesForKeys: nil)
-                .first { $0.lastPathComponent.hasPrefix(".codex-island-install-") }
+                .first { $0.lastPathComponent.hasPrefix(".x-island-install-") }
             require(staging != nil && marker(staging!.appendingPathComponent(AppInstaller.appName)) == "old",
                     "failed recovery retains the old app")
         }
@@ -335,10 +347,11 @@ enum InstallerChecks {
         handoffScenario("launch-failure", error: injected)
         handoffScenario("launch-callback-missing", omitCallback: true)
         print("Checking launch-result-validation")
-        let installedURL = root.appendingPathComponent("installed/x-island.app")
+        let installedURL = root.appendingPathComponent("installed/x-island.app", isDirectory: false)
+        let runningBundleURL = URL(fileURLWithPath: installedURL.path, isDirectory: true)
         let wrongURL = root.appendingPathComponent("old/x-island.app")
-        require(InstalledApplication.openingError(destination: installedURL, applicationURL: installedURL,
-                isTerminated: false, underlyingError: nil) == nil, "the installed running application is accepted")
+        require(InstalledApplication.openingError(destination: installedURL, applicationURL: runningBundleURL,
+                isTerminated: false, underlyingError: nil) == nil, "the bundle URL matches the destination created before installation")
         let equivalentURL = installedURL.deletingLastPathComponent().appendingPathComponent("unused/../x-island.app")
         require(InstalledApplication.openingError(destination: installedURL, applicationURL: equivalentURL,
                 isTerminated: false, underlyingError: nil) == nil, "equivalent normalized paths are accepted")

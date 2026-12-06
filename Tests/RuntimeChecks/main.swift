@@ -24,7 +24,7 @@ struct RuntimeChecks {
             } catch { exit(EXIT_FAILURE) }
         }
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codex-island-runtime-\(UUID().uuidString)")
+            .appendingPathComponent("x-island-runtime-\(UUID().uuidString)")
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             setenv("ISLAND_RUNTIME_FIXTURE", directory.path, 1)
@@ -40,6 +40,7 @@ struct RuntimeChecks {
             await checkProfileDownloadLimits()
             try await checkApplicationShutdown(directory)
             try await checkLauncherTermination(directory)
+            try checkIdentityMigration(directory)
             try checkAgyActivity(directory)
             try checkAgyPluginUpgrade(directory)
             try checkAgyUsage(directory)
@@ -130,46 +131,114 @@ struct RuntimeChecks {
         expect(!AgyActivity.isRunning(in: activity), "the pulse stops after the last turn completes")
     }
 
+    private static func checkIdentityMigration(_ directory: URL) throws {
+        let manager = FileManager.default
+        let support = directory.appendingPathComponent("Application Support")
+        let previousDirectory = support.appendingPathComponent(PreviousIslandIdentity.storageName)
+        let previous = previousDirectory.appendingPathComponent("CodexConfiguration.json")
+        let configuration = Data(#"{"updateIntervalDays":14}"#.utf8)
+        try manager.createDirectory(at: previousDirectory, withIntermediateDirectories: true)
+        try configuration.write(to: previous)
+        let current = IslandDataMigration.configurationURLForLaunch(in: support, allowMigration: true)
+        let migratedConfiguration = try Data(contentsOf: current)
+        expect(current == IslandDataMigration.configurationURL(in: support) && migratedConfiguration == configuration,
+               "the identity change preserves the existing model configuration")
+        expect(!manager.fileExists(atPath: previousDirectory.path), "migration removes the empty previous data directory")
+        expect(IslandDataMigration.configurationURLForLaunch(in: support, allowMigration: true) == current,
+               "configuration migration can be repeated")
+
+        let domain = "com.xisland.migration-fixture.\(UUID().uuidString)"
+        let previousDomain = "\(domain).previous"
+        let defaults = UserDefaults.standard
+        defer {
+            defaults.removePersistentDomain(forName: previousDomain)
+            defaults.removePersistentDomain(forName: domain)
+        }
+        let previousPrefix = PreviousIslandIdentity.preferencePrefix
+        let currentPrefix = IslandIdentity.preferencePrefix
+        defaults.setPersistentDomain([
+            "\(previousPrefix)languagePreference": "chinese",
+            "\(previousPrefix)completionSoundEnabled": true
+        ], forName: previousDomain)
+        defaults.setPersistentDomain(["\(currentPrefix)completionSoundEnabled": false], forName: domain)
+        IslandDataMigration.migratePreferences(defaults: defaults, previousDomain: previousDomain, currentDomain: domain)
+        let migrated = defaults.persistentDomain(forName: domain)
+        expect(migrated?["\(currentPrefix)languagePreference"] as? String == "chinese",
+               "the preference key is migrated to the new domain")
+        expect(migrated?["\(currentPrefix)completionSoundEnabled"] as? Bool == false,
+               "migration preserves a preference already set in the new domain")
+        expect(defaults.persistentDomain(forName: previousDomain)?.isEmpty ?? true,
+               "migration clears the previous preference domain")
+
+        var directRun = migrated ?? [:]
+        directRun["\(previousPrefix)displayTarget"] = "builtIn"
+        defaults.setPersistentDomain(directRun, forName: domain)
+        IslandDataMigration.migratePreferences(defaults: defaults, previousDomain: previousDomain, currentDomain: domain)
+        let directRunPreferences = defaults.persistentDomain(forName: domain)
+        expect(directRunPreferences?["\(currentPrefix)displayTarget"] as? String == "builtIn"
+               && directRunPreferences?["\(previousPrefix)displayTarget"] == nil,
+               "running from source also migrates preference keys stored in the current domain")
+    }
+
     private static func checkAgyPluginUpgrade(_ directory: URL) throws {
-        let plugin = directory.appendingPathComponent(".gemini/config/plugins/codex-island-activity")
+        let manager = FileManager.default
         let packaged = directory.appendingPathComponent("bundled-activity-plugin")
-        try FileManager.default.createDirectory(at: plugin, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: packaged, withIntermediateDirectories: true)
-        let installedHook = plugin.appendingPathComponent("hooks.json")
-        let manifest = plugin.appendingPathComponent("plugin.json")
-        let newHook = "exec '\(AgyActivity.installedExecutablePath)' --agy-activity-hook"
-        let oldHook = "exec '/Applications/Codex Island.app/Contents/MacOS/Codex Island' --agy-activity-hook"
+        try manager.createDirectory(at: packaged, withIntermediateDirectories: true)
+        let previousName = "\(PreviousIslandIdentity.slug)-activity"
+        let currentName = "x-island-activity"
+        let previousDisplayName = PreviousIslandIdentity.displayName
+        let previousExecutable = "/Applications/\(previousDisplayName).app/Contents/MacOS/\(previousDisplayName)"
         let legacyManifest = [
-            "name": "codex-island-activity",
-            "displayName": "Codex Island Activity",
-            "description": "Shows local Antigravity CLI activity in Codex Island.",
+            "name": previousName,
+            "displayName": "\(previousDisplayName) Activity",
+            "description": "Shows local Antigravity CLI activity in \(previousDisplayName).",
             "version": "1.0.0"
         ]
-        var newManifest = legacyManifest
-        newManifest["displayName"] = "x-island Activity"
-        newManifest["description"] = "Shows local Antigravity CLI activity in x-island."
+        let newManifest = [
+            "name": currentName,
+            "displayName": "x-island Activity",
+            "description": "Shows local Antigravity CLI activity in x-island.",
+            "version": "1.0.0"
+        ]
         try JSONEncoder().encode(newManifest).write(to: packaged.appendingPathComponent("plugin.json"))
-        try JSONEncoder().encode(legacyManifest).write(to: manifest)
-        try Data(newHook.utf8).write(to: packaged.appendingPathComponent("hooks.json"))
-        try Data(oldHook.utf8).write(to: installedHook)
-        AgyActivity.upgradeInstalledPlugin(from: packaged, home: directory)
-        let upgradedHook = try String(contentsOf: installedHook, encoding: .utf8)
-        expect(upgradedHook == newHook, "the existing activity plugin follows the renamed installed app")
-        let upgradedManifest = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: manifest))
-        expect(upgradedManifest == newManifest, "the activity plugin shows x-island and keeps its registered name")
+        for customized in [false, true] {
+            let home = directory.appendingPathComponent(customized ? "custom-plugin" : "standard-plugin")
+            let plugins = home.appendingPathComponent(".gemini/config/plugins")
+            let previous = plugins.appendingPathComponent(previousName)
+            let current = plugins.appendingPathComponent(currentName)
+            try manager.createDirectory(at: previous, withIntermediateDirectories: true)
+            var installedManifest = legacyManifest
+            let suffix = customized ? " # local customization" : ""
+            if customized {
+                installedManifest["displayName"] = "My activity monitor"
+                installedManifest["additionalSetting"] = "custom value"
+            }
+            let command = "exec '\(previousExecutable)' --agy-activity-hook\(suffix)"
+            let hooks = [previousName: ["PreInvocation": [["command": command, "timeout": 2]]]]
+            try JSONEncoder().encode(installedManifest).write(to: previous.appendingPathComponent("plugin.json"))
+            try JSONSerialization.data(withJSONObject: hooks).write(to: previous.appendingPathComponent("hooks.json"))
+            try Data("local file".utf8).write(to: previous.appendingPathComponent("fixture.txt"))
 
-        let customized = oldHook + " # local customization"
-        try Data(customized.utf8).write(to: installedHook)
-        var customManifest = legacyManifest
-        customManifest["displayName"] = "My activity monitor"
-        customManifest["additionalSetting"] = "custom value"
-        try JSONEncoder().encode(customManifest).write(to: manifest)
-        AgyActivity.upgradeInstalledPlugin(from: packaged, home: directory)
-        let retainedHook = try String(contentsOf: installedHook, encoding: .utf8)
-        expect(retainedHook == customized, "the upgrade preserves customized activity hooks")
-        customManifest["description"] = newManifest["description"]
-        let migratedCustomManifest = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: manifest))
-        expect(migratedCustomManifest == customManifest, "the plugin upgrade updates only original branding fields")
+            AgyActivity.upgradeInstalledPlugin(from: packaged, home: home)
+            AgyActivity.upgradeInstalledPlugin(from: packaged, home: home)
+            expect(!manager.fileExists(atPath: previous.path), "the plugin is registered under the new directory name")
+            let manifest = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: current.appendingPathComponent("plugin.json")))
+            var expectedManifest = newManifest
+            if customized {
+                expectedManifest["displayName"] = installedManifest["displayName"]
+                expectedManifest["additionalSetting"] = installedManifest["additionalSetting"]
+            }
+            expect(manifest == expectedManifest, "plugin rebranding preserves customized manifest fields")
+            let installedHooks = try JSONSerialization.jsonObject(with: Data(contentsOf: current.appendingPathComponent("hooks.json")))
+                as? [String: [String: [[String: Any]]]]
+            let handler = installedHooks?[currentName]?["PreInvocation"]?.first
+            let expectedCommand = "exec '\(AgyActivity.installedExecutablePath)' --agy-activity-hook\(suffix)"
+            expect(handler?["command"] as? String == expectedCommand && handler?["timeout"] as? Int == 2
+                   && installedHooks?[previousName] == nil,
+                   "the renamed hook uses the current executable and retains custom arguments")
+            expect(manager.fileExists(atPath: current.appendingPathComponent("fixture.txt").path),
+                   "plugin migration retains user files")
+        }
     }
 
     private static func checkCombinedActivityTimeline() {
@@ -205,7 +274,7 @@ struct RuntimeChecks {
     }
 
     private static func checkActivityChartPreference() {
-        let suite = "codex-island-chart-fixture-\(UUID().uuidString)"
+        let suite = "x-island-chart-fixture-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {
             expect(false, "create chart preference fixture")
             return
@@ -221,7 +290,7 @@ struct RuntimeChecks {
         expect(reopened.isActivityChartExpanded, "an expanded chart is restored on restart")
         reopened.toggleActivityChart()
         expect(!IslandNavigation(defaults: defaults).isActivityChartExpanded, "a collapsed chart is also restored")
-        let legacyAgyChartKey = "codexIsland.agyActivityChartExpanded"
+        let legacyAgyChartKey = "xIsland.agyActivityChartExpanded"
         defaults.set(true, forKey: legacyAgyChartKey)
         let migrated = IslandNavigation(defaults: defaults)
         expect(migrated.isActivityChartExpanded, "opening either legacy chart opens the combined chart after an update")

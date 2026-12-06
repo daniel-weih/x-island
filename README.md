@@ -10,7 +10,7 @@ Codex account details, usage, and the thread index come from read-only endpoints
 
 Open **Model scores & prices** in the island. The app reads standard USD API prices from OpenAI and Google, the local Codex `model/list` catalog, and Artificial Analysis (AA) scores without calling a model. In island settings, you can choose a refresh interval from 1 to 365 days or select **Refresh now**. The app checks at launch, on wake, and once a minute while running. A failed scheduled refresh starts the next configured interval, which survives a restart. An early manual refresh starts a new interval on success and preserves the existing schedule on failure.
 
-The writable configuration in `~/Library/Application Support/CodexIsland/CodexConfiguration.json` stores the model catalog, official rates, AA scores, and the refresh schedule. Model availability comes from the account’s Codex catalog. Bundled rates provide defaults on first launch and fill gaps on upgrade. Failed refreshes retain the last valid data.
+The writable configuration in `~/Library/Application Support/x-island/CodexConfiguration.json` stores the model catalog, official rates, AA scores, and the refresh schedule. Model availability comes from the account’s Codex catalog. Bundled rates provide defaults on first launch and fill gaps on upgrade. Failed refreshes retain the last valid data.
 
 The former reset-announcement analysis feature has been removed. The dashboard still displays the account API’s next reset time and available reset credits; configuration updates do not create analysis threads.
 
@@ -107,7 +107,7 @@ Launch at login can be enabled in x-island settings and is disabled by default. 
 
 ### AGY activity
 
-For first-time setup, register the bundled Antigravity CLI plugin after installing x-island in Applications. On upgrade, x-island updates the previous bundled activity hook and plugin display name when it starts.
+For first-time setup, register the bundled Antigravity CLI plugin after installing x-island in Applications. On upgrade, x-island moves an existing installation to `x-island-activity` and updates the hook's app path while preserving custom commands.
 
 ```bash
 agy plugin install "/Applications/x-island.app/Contents/Resources/AgyActivityPlugin"
@@ -196,7 +196,7 @@ x-island also discovers local CLI/App threads, forks, and sub-agents read-only u
 
 Local rollout parsing uses a rolling in-memory cache: unchanged files only require a metadata check, appended files are parsed from the previous end offset, and hour/day boundaries trim expired buckets without rescanning the previous 30 days. Codex usage uses local records for today and combines account history with local records for earlier days. The recent-thread list, execution state, cumulative tokens, and hourly usage refresh every second; the complete local thread index refreshes every 15 seconds; limits are polled every 5 minutes; account statistics use a 5-minute cache; and profile identity uses a 15-minute cache. Child processes exit together with the app.
 
-For Antigravity, x-island reads account information and quota windows through the installed `agy` CLI. It reads the status line first and falls back to `agy usage --json` for quotas. Token counts come from local transcript logs under `~/.gemini/antigravity-cli/brain`, session titles from `conversation_summaries.db`, and context usage from the local `conversations` databases. The optional activity plugin writes temporary session markers under `~/Library/Caches/CodexIsland/agy-activity`. On upgrade, x-island updates the bundled hook and display name of the installed plugin while preserving its registration and custom commands.
+For Antigravity, x-island reads account information and quota windows through the installed `agy` CLI. It reads the status line first and falls back to `agy usage --json` for quotas. Token counts come from local transcript logs under `~/.gemini/antigravity-cli/brain`, session titles from `conversation_summaries.db`, and context usage from the local `conversations` databases. The optional activity plugin writes temporary session markers under `~/Library/Caches/x-island/agy-activity`.
 
 ## Third-party Assets
 

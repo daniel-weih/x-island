@@ -8,7 +8,7 @@ struct ResourceChecks {
         guard CommandLine.arguments.count == 2 else { fail("expected source resources directory") }
         let source = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codex-island-resource-checks-\(UUID().uuidString)")
+            .appendingPathComponent("x-island-resource-checks-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -25,7 +25,7 @@ struct ResourceChecks {
                 at: contents.appendingPathComponent("MacOS"), withIntermediateDirectories: true
             )
             let plist: [String: String] = [
-                "CFBundleIdentifier": "com.codexisland.resource-checks.\(name)",
+                "CFBundleIdentifier": "com.xisland.resource-checks.\(name)",
                 "CFBundleExecutable": "Fixture",
                 "CFBundlePackageType": "APPL"
             ]

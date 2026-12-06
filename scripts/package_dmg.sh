@@ -4,15 +4,15 @@ set -euo pipefail
 
 ROOT_DIR="${0:A:h:h}"
 DIST_DIR="$ROOT_DIR/dist"
-WORK_DIR="$(mktemp -d /tmp/codex-island-package.XXXXXX)"
+WORK_DIR="$(mktemp -d /tmp/x-island-package.XXXXXX)"
 APP_DIR="$WORK_DIR/x-island.app"
 STAGE_DIR="$WORK_DIR/stage"
 RW_DMG="$WORK_DIR/x-island-rw.dmg"
 BUILT_DMG="$WORK_DIR/x-island.dmg"
 FINAL_DMG="$DIST_DIR/x-island.dmg"
-DMG_ICON_FILE="$ROOT_DIR/Packaging/CodexIslandDMG.icns"
-DMG_ICON="$WORK_DIR/CodexIsland-dmg-icon.icns"
-ICON_RSRC="$WORK_DIR/CodexIsland-icon.rsrc"
+DMG_ICON_FILE="$ROOT_DIR/Packaging/XIslandDMG.icns"
+DMG_ICON="$WORK_DIR/XIsland-dmg-icon.icns"
+ICON_RSRC="$WORK_DIR/XIsland-icon.rsrc"
 MOUNT_DIR="$WORK_DIR/mount"
 MOUNTED=0
 PUBLISH_DIR=""
@@ -55,8 +55,8 @@ if [[ -d "$FINAL_DMG" ]]; then
 fi
 mkdir -p "$DIST_DIR" "$MOUNT_DIR"
 
-CODEX_ISLAND_BUILD_DIR="$WORK_DIR/build" \
-CODEX_ISLAND_APP_DIR="$APP_DIR" \
+X_ISLAND_BUILD_DIR="$WORK_DIR/build" \
+X_ISLAND_APP_DIR="$APP_DIR" \
     "$ROOT_DIR/scripts/package_app.sh" "$@" >/dev/null
 
 mkdir -p "$STAGE_DIR"
@@ -111,7 +111,7 @@ detach_image
 
 # Stage the complete copy on the destination volume before atomically replacing
 # the previous DMG. /tmp and this checkout need not be on the same filesystem.
-PUBLISH_DIR="$(mktemp -d "$DIST_DIR/.codex-island-publish.XXXXXX")"
+PUBLISH_DIR="$(mktemp -d "$DIST_DIR/.x-island-publish.XXXXXX")"
 ditto "$BUILT_DMG" "$PUBLISH_DIR/x-island.dmg"
 python3 - "$PUBLISH_DIR/x-island.dmg" "$FINAL_DMG" <<'PY'
 import os

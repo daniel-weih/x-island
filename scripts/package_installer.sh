@@ -13,7 +13,7 @@ while (( $# )); do
         *) shift ;;
     esac
 done
-CACHE_DIR="$(mktemp -d /tmp/codex-island-installer-build.XXXXXX)"
+CACHE_DIR="$(mktemp -d /tmp/x-island-installer-build.XXXXXX)"
 trap 'rm -rf "$CACHE_DIR"' EXIT
 
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/zh_CN.lproj" \
@@ -21,6 +21,7 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/zh_CN.lproj" \
 swiftc -O -swift-version 5 -parse-as-library \
     -sdk "$SDK_PATH" -target "$(uname -m)-apple-macosx13.0" \
     -module-cache-path "$CACHE_DIR" \
+    "$ROOT_DIR/Sources/XIsland/IslandIdentity.swift" \
     "$ROOT_DIR/Packaging/Installer/AppInstaller.swift" \
     "$ROOT_DIR/Packaging/Installer/InstalledApplication.swift" \
     "$ROOT_DIR/Packaging/Installer/InstallerLaunchHandoff.swift" \
@@ -28,7 +29,7 @@ swiftc -O -swift-version 5 -parse-as-library \
     "$ROOT_DIR/Packaging/Installer/InstallerMain.swift" \
     -o "$APP_DIR/Contents/MacOS/Install x-island"
 strip -S "$APP_DIR/Contents/MacOS/Install x-island"
-install -m 644 "$ROOT_DIR/Packaging/CodexIsland.icns" "$APP_DIR/Contents/Resources/CodexIsland.icns"
+install -m 644 "$ROOT_DIR/Packaging/XIsland.icns" "$APP_DIR/Contents/Resources/XIsland.icns"
 python3 - "$ROOT_DIR/Packaging/Info.plist" "$APP_DIR/Contents/Info.plist" \
     "$APP_DIR/../x-island.app/Contents/MacOS/x-island" <<'PY'
 import hashlib
@@ -43,8 +44,8 @@ info = {
     "CFBundleDisplayName": "Install or Update x-island",
     "CFBundleName": "Install x-island",
     "CFBundleExecutable": "Install x-island",
-    "CFBundleIdentifier": "com.codexisland.installer",
-    "CFBundleIconFile": "CodexIsland.icns",
+    "CFBundleIdentifier": "com.xisland.installer",
+    "CFBundleIconFile": "XIsland.icns",
     "CFBundleInfoDictionaryVersion": "6.0",
     "CFBundlePackageType": "APPL",
     "CFBundleShortVersionString": app["CFBundleShortVersionString"],

@@ -17,11 +17,12 @@ if (( RUN_SYSTEM_CHECKS )); then
     OUTPUT_DIR="$ROOT_DIR/.build/installer-integration-checks"
     mkdir -p "$OUTPUT_DIR"
 else
-    OUTPUT_DIR="$(mktemp -d /tmp/codex-island-installer-checks.XXXXXX)"
+    OUTPUT_DIR="$(mktemp -d /tmp/x-island-installer-checks.XXXXXX)"
     trap 'rm -rf "$OUTPUT_DIR"' EXIT
 fi
 swiftc -swift-version 5 -parse-as-library \
     -module-cache-path "$OUTPUT_DIR/module-cache" \
+    "$ROOT_DIR/Sources/XIsland/IslandIdentity.swift" \
     "$ROOT_DIR/Packaging/Installer/AppInstaller.swift" \
     "$ROOT_DIR/Packaging/Installer/InstalledApplication.swift" \
     "$ROOT_DIR/Packaging/Installer/InstallerLaunchHandoff.swift" \
@@ -37,6 +38,7 @@ fi
 
 swiftc -swift-version 5 -parse-as-library \
     -module-cache-path "$OUTPUT_DIR/module-cache" \
+    "$ROOT_DIR/Sources/XIsland/IslandIdentity.swift" \
     "$ROOT_DIR/Packaging/Installer/AppInstaller.swift" \
     "$ROOT_DIR/Packaging/Installer/InstallerLaunchHandoff.swift" \
     "$ROOT_DIR/Packaging/Installer/InstallerDiskImageEjector.swift" \
@@ -50,6 +52,7 @@ swiftc -swift-version 5 -parse-as-library \
     -o "$OUTPUT_DIR/InstallerLaunchProbe"
 swiftc -swift-version 5 -parse-as-library \
     -module-cache-path "$OUTPUT_DIR/module-cache" \
+    "$ROOT_DIR/Sources/XIsland/IslandIdentity.swift" \
     "$ROOT_DIR/Packaging/Installer/AppInstaller.swift" \
     "$ROOT_DIR/Packaging/Installer/InstalledApplication.swift" \
     "$ROOT_DIR/Packaging/Installer/InstallerLaunchHandoff.swift" \
