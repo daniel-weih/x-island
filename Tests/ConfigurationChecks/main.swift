@@ -160,15 +160,13 @@ struct ConfigurationChecks {
         precondition(aaTable.aaModels.map(\.id) == ["gpt-6-luna", "gpt-6-terra", "gpt-6.10-sol"] + googleIDs)
         aaTable.aaScores = [score("gpt-6-terra", "max", 50), score("gpt-6-luna", "max", 50)]
         precondition(aaTable.aaModels.map(\.id) == ["gpt-6-terra", "gpt-6-luna", "gpt-6.10-sol"] + googleIDs)
-        aaTable.catalog! += ["gpt-5-sol", "gpt-5-terra", "gpt-5-luna"].map {
+        aaTable.catalog! += ["gpt-5-sol", "gpt-5-terra", "gpt-5-luna", "gpt-6-sol"].map {
             .init(id: $0, displayName: $0, reasoningEfforts: ["max"], serviceTiers: [])
         }
         aaTable.aaScores! += [score("gpt-6.9-sol", "high", 99), score("gpt-5-sol", "max", 60),
                               score("gpt-5-terra", "max", 90), score("gpt-5-luna", "max", 60)]
-        precondition(aaTable.pricingModels.map(\.id) == [
-            "gpt-6-terra", "gpt-6-luna", "gpt-6.10-sol",
-            "gpt-5-terra", "gpt-5-sol", "gpt-5-luna", "gpt-6.9-sol"
-        ] + googlePriceOrder)
+        precondition(aaTable.pricingModels.map(\.id) == ["gpt-6-terra", "gpt-6-luna", "gpt-6.10-sol"] + googlePriceOrder)
+        precondition(aaTable.rate(for: "gpt-6-sol") != nil)
         let now = ISO8601DateFormatter().date(from: "2026-11-02T08:00:00Z")!
         let cacheData = Data(#"{"fetched_at":"2026-11-02T08:00:00.000Z","models":[{"slug":"gpt-6.1-sol","visibility":"list"},{"slug":"gpt-hidden","visibility":"hide"},{"slug":"gpt-cache-only","visibility":"list"}]}"#.utf8)
         var staleCatalog = base
@@ -584,7 +582,9 @@ struct ConfigurationChecks {
             let local = CodexConfigurationService()
             var configuration = local.configuration!
             configuration.catalog = models
-            guard Set(configuration.pricingModels.map(\.id)) == Set(models.map(\.id) + googleIDs) else {
+            let displayedIDs = Set(configuration.pricingModels.map(\.id))
+            guard displayedIDs == Set(configuration.aaModels.map(\.id)),
+                  displayedIDs.isSubset(of: Set(models.map(\.id) + googleIDs)) else {
                 throw CodexConfigurationRefresh.RefreshError.invalidCatalog
             }
             print("Live selectable catalog: " + models.map(\.id).joined(separator: ", "))

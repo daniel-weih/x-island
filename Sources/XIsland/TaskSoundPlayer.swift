@@ -2,6 +2,7 @@ import AppKit
 
 @MainActor
 enum TaskSoundPlayer {
+    nonisolated static let completionEnabledKey = "xIsland.completionSoundEnabled"
     nonisolated static let completionVolumeKey = "xIsland.completionSoundVolume"
     nonisolated static let defaultCompletionVolume = 0.20
     nonisolated static let completionVolumeRange = 0.0 ... 1.0
@@ -21,6 +22,13 @@ enum TaskSoundPlayer {
             resources.sound(named: "TaskCompletion8Bit", withExtension: "wav"),
             resources.sound(named: "TaskCompletion", withExtension: "mp3")
         ].compactMap { $0 }
+    }
+
+    static var configuredCompletionVolume: Double? {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: completionEnabledKey) else { return nil }
+        return defaults.object(forKey: completionVolumeKey) == nil
+            ? defaultCompletionVolume : defaults.double(forKey: completionVolumeKey)
     }
 
     @discardableResult

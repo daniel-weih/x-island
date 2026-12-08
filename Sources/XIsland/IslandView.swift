@@ -7,9 +7,6 @@ enum IslandLayout {
     static let compactQuotaLabelDiameter: CGFloat = 27
     static let compactQuotaSpacing: CGFloat = 5
     static let compactSideInset: CGFloat = 8
-    private static let compactExtraWidth = 2 * (
-        compactQuotaMaxDiameter * 2 + compactQuotaSpacing + compactSideInset + 2
-    )
     static let compactFallbackWidth: CGFloat = 170
     static let compactFallbackHeight: CGFloat = 32
     static let expandedWidth: CGFloat = 500
@@ -39,32 +36,45 @@ enum IslandLayout {
     static let activityChartVerticalInset: CGFloat = 1
     static let expandedSeparatorHeight: CGFloat = 1
     static let expandedBottomPadding: CGFloat = 14
+    static let settingsHeaderHeight: CGFloat = 18
+    static let settingsTopPadding: CGFloat = 8
+    static let settingsBottomPadding: CGFloat = 13
     static let settingsRowHeight: CGFloat = 46
     static let settingsRowSpacing: CGFloat = 6
-    private static let expandedDetailHeight: CGFloat = 310
 
     static func expandedBodyHeight(
-        for page: IslandPage, isActivityChartExpanded: Bool
+        for page: IslandPage, isActivityChartExpanded: Bool, quotaCount: Int = IslandQuotaProvider.allCases.count
     ) -> CGFloat {
-        guard page == .dashboard else { return expandedDetailHeight }
+        guard page == .dashboard else {
+            let rowCount: CGFloat = 6
+            return expandedSeparatorHeight + settingsTopPadding + settingsHeaderHeight
+                + rowCount * (settingsRowHeight + settingsRowSpacing) + settingsBottomPadding
+        }
         let chartHeader = activityChartHeaderHeight + activityChartVerticalInset * 2
         let chartPlot = activityChartPlotHeight + activityChartAxisHeight
         let chart = chartHeader + (isActivityChartExpanded ? chartPlot : 0)
-        return accountRowHeight * 2 + chart + recentConversationsHeight
-            + expandedSeparatorHeight * 4 + expandedBottomPadding
+        return (accountRowHeight + expandedSeparatorHeight) * CGFloat(quotaCount)
+            + chart + recentConversationsHeight + expandedSeparatorHeight * 2 + expandedBottomPadding
     }
 
-    static func compactWidth(forNotchWidth notchWidth: CGFloat) -> CGFloat {
-        max(compactMinimumWidth, notchWidth + compactExtraWidth)
+    static func compactWidth(forNotchWidth notchWidth: CGFloat, quotaCount: Int = IslandNavigation.compactQuotaLimit) -> CGFloat {
+        let count = CGFloat(max(2, quotaCount))
+        let side = compactQuotaMaxDiameter * count + compactQuotaSpacing * (count - 1) + compactSideInset + 2
+        return max(compactMinimumWidth, notchWidth + 2 * side)
     }
 
+    static func compactWidthWithoutNotch(quotaCount: Int = IslandNavigation.compactQuotaLimit) -> CGFloat {
+        compactFallbackWidth + CGFloat(max(0, quotaCount - 2)) * (compactQuotaMaxDiameter + compactQuotaSpacing)
+    }
     static func compactHeight(forTopRegionHeight topRegionHeight: CGFloat) -> CGFloat {
         topRegionHeight > 0 ? topRegionHeight : compactFallbackHeight
     }
 
-    static func compactQuotaDiameter(height: CGFloat, availableWidth: CGFloat = .infinity) -> CGFloat {
+    static func compactQuotaDiameter(height: CGFloat, availableWidth: CGFloat = .infinity, count: Int) -> CGFloat {
         let verticalInset: CGFloat = height < 24 ? 1 : 3
-        return max(0, min(compactQuotaMaxDiameter, height - verticalInset, (availableWidth - compactQuotaSpacing) / 2))
+        guard count > 0 else { return 0 }
+        let width = (availableWidth - compactQuotaSpacing * CGFloat(count - 1)) / CGFloat(count)
+        return max(0, min(compactQuotaMaxDiameter, height - verticalInset, width))
     }
 
     static func expandedHeaderHeight(forTopRegionHeight topRegionHeight: CGFloat) -> CGFloat {
@@ -178,7 +188,7 @@ private extension IslandPopoverContent {
                 for: usage,
                 language: language
             )
-        case .context, .agyContext: return ContextWindowPopover.size
+        case .context, .sessionContext: return ContextWindowPopover.size
         case .reset(let summary):
             return ResetExpirationPopover.size(
                 for: summary,
@@ -383,12 +393,19 @@ struct IslandView: View {
     @ObservedObject var configurationService: CodexConfigurationService
     @ObservedObject var navigation: IslandNavigation
     @StateObject private var agyUsage = AgyUsageMonitor()
+    @StateObject private var kimiQuota = KimiQuotaMonitor()
+    @State private var kimiActivity = KimiSessionActivity()
+    @State private var kimiSnapshot = KimiActivitySnapshot()
+    @State private var kimiPollingStartedAt: Date?
+    @State private var kimiCompletionFeedback = KimiCompletionFeedback()
+    @State private var cachedLoginShellPATH: String?
+    @State private var hasProbedLoginShellPATH = false
     @Environment(\.displayScale) private var displayScale
     @AppStorage("xIsland.statusAnimationsEnabled")
     private var statusAnimationsEnabled = true
     @AppStorage("xIsland.tokenConsumptionEffectEnabled")
     private var tokenConsumptionEffectEnabled = true
-    @AppStorage("xIsland.completionSoundEnabled")
+    @AppStorage(TaskSoundPlayer.completionEnabledKey)
     private var completionSoundEnabled = false
     @AppStorage(TaskSoundPlayer.completionVolumeKey)
     private var completionSoundVolume = TaskSoundPlayer.defaultCompletionVolume
@@ -409,11 +426,15 @@ struct IslandView: View {
     private let initialPopover: IslandPopoverPresentation?
     private let initialTokenConsumptionPhase: Double?
     private let previewDisplayPickerPresentation: Bool?
+    private let previewQuotaPickerPresentation: Bool?
     private let previewLanguagePreference: IslandLanguagePreference?
     private let previewColorTheme: IslandColorTheme?
     private let previewAgyUsage: AgyUsageState?
+    private let previewKimiQuota: KimiQuotaState?
     private let previewAgyLocalUsage: AgyLocalUsage?
     private let previewAgySessions: [AgyActivity.Session]
+    private let previewKimiSessions: [KimiSession]
+    private let previewKimiLocalUsage: KimiLocalUsage
     private let onCopyScreenshot: () -> Bool
     private let readContextPointer: () -> CGPoint?
     private let usesTimelineUpdates: Bool
@@ -430,14 +451,18 @@ struct IslandView: View {
         initialResetSummaryHover: Bool = false,
         initialIslandSettingsPresented: Bool = false,
         previewDisplayPickerPresentation: Bool? = nil,
+        previewQuotaPickerPresentation: Bool? = nil,
         initialHoveredHeaderAction: IslandHeaderAction? = nil,
         initialTokenConsumptionPhase: Double? = nil,
         initialTokenChartRange: TokenChartRange = .days30,
         previewLanguagePreference: IslandLanguagePreference? = nil,
         previewColorTheme: IslandColorTheme? = nil,
         previewAgyUsage: AgyUsageState? = nil,
+        previewKimiQuota: KimiQuotaState? = nil,
         previewAgyLocalUsage: AgyLocalUsage? = nil,
         previewAgySessions: [AgyActivity.Session] = [],
+        previewKimiSessions: [KimiSession] = [],
+        previewKimiLocalUsage: KimiLocalUsage = .init(),
         launchAtLoginBackend: LaunchAtLoginBackend = .live,
         onCopyScreenshot: @escaping () -> Bool = { false },
         readContextPointer: @escaping () -> CGPoint? = { nil },
@@ -449,11 +474,13 @@ struct IslandView: View {
         self.configurationService = configurationService ?? CodexConfigurationService(
             storage: .inMemory
         )
-        self.navigation = navigation ?? IslandNavigation(
+        let navigation = navigation ?? IslandNavigation(
             page: initialIslandSettingsPresented ? .islandSettings : .dashboard
         )
+        self.navigation = navigation
         self.initialTokenConsumptionPhase = initialTokenConsumptionPhase
         self.previewDisplayPickerPresentation = previewDisplayPickerPresentation
+        self.previewQuotaPickerPresentation = previewQuotaPickerPresentation
         _tokenChartRange = State(initialValue: initialTokenChartRange)
         _previousThreadStates = State(
             initialValue: Self.threadStates(
@@ -463,8 +490,11 @@ struct IslandView: View {
         self.previewLanguagePreference = previewLanguagePreference
         self.previewColorTheme = previewColorTheme
         self.previewAgyUsage = previewAgyUsage
+        self.previewKimiQuota = previewKimiQuota
         self.previewAgyLocalUsage = previewAgyLocalUsage
         self.previewAgySessions = previewAgySessions
+        self.previewKimiSessions = previewKimiSessions
+        self.previewKimiLocalUsage = previewKimiLocalUsage
         self.onCopyScreenshot = onCopyScreenshot
         self.readContextPointer = readContextPointer
         self.usesTimelineUpdates = usesTimelineUpdates
@@ -475,20 +505,23 @@ struct IslandView: View {
         )
 
         let visibleConversations = DashboardConversation.ordered(
-            codex: viewModel.snapshot.recentThreads, agy: previewAgyLocalUsage?.sessions ?? [:], runningAgy: previewAgySessions
+            codex: viewModel.snapshot.recentThreads, agy: previewAgyLocalUsage?.sessions ?? [:], runningAgy: previewAgySessions,
+            kimi: previewKimiSessions, enabledProviders: Set(navigation.enabledProviders)
         ).prefix(CodexDisplayPolicy.recentThreadLimit)
         let visibleThreads = visibleConversations.map(\.codexThread)
         if let threadID = initialHoveredContextThreadID,
-           let rank = visibleConversations.firstIndex(where: {
-               $0.id == threadID || $0.codexThread?.id == threadID
+           let content = visibleConversations.enumerated().first(where: { _, conversation in
+               conversation.id == threadID || conversation.codexThread?.id == threadID
+           }).flatMap({ rank, conversation -> IslandPopoverContent? in
+               switch conversation {
+               case .codex(let thread):
+                   return .context(threadID: thread.id, rank: rank, usage: thread.tokenUsage)
+               case .agy(_, let details, _):
+                   return .sessionContext(id: conversation.id, rank: rank, usage: details?.contextWindow, showsLastCall: true)
+               case .kimi(let session):
+                   return .sessionContext(id: conversation.id, rank: rank, usage: session.contextWindow, showsLastCall: false)
+               }
            }) {
-            let content: IslandPopoverContent
-            switch visibleConversations[rank] {
-            case .codex(let thread):
-                content = .context(threadID: thread.id, rank: rank, usage: thread.tokenUsage)
-            case .agy(let id, let details, _):
-                content = .agyContext(sessionID: id, rank: rank, usage: details?.contextWindow)
-            }
             self.initialPopover = IslandPopoverPresentation(content: content, pointer: nil)
         } else if let threadID = initialHoveredTokenThreadID,
            let rank = visibleThreads.firstIndex(where: {
@@ -589,30 +622,110 @@ struct IslandView: View {
                 hidePopover()
             }
         }
-        .task {
+        .task(id: isIslandSettingsPresented) {
             guard usesTimelineUpdates else { return }
-            await agyUsage.poll()
+            await refreshQuotaAvailability(refreshShellPATH: isIslandSettingsPresented)
         }
-        .task {
+        .task(id: navigation.isProviderEnabled(.codex)) {
             guard usesTimelineUpdates else { return }
+            if navigation.isProviderEnabled(.codex) {
+                viewModel.start()
+            } else {
+                viewModel.stop()
+            }
+        }
+        .task(id: navigation.needsQuota(.antigravity)) {
+            guard usesTimelineUpdates, navigation.needsQuota(.antigravity) else { return }
+            await agyUsage.poll { cliEnvironment }
+        }
+        .task(id: navigation.needsQuota(.kimi)) {
+            guard usesTimelineUpdates else { return }
+            guard navigation.needsQuota(.kimi) else {
+                kimiQuota.cancelPendingRefresh()
+                return
+            }
+            await kimiQuota.poll { cliEnvironment }
+        }
+        .task(id: navigation.isProviderEnabled(.antigravity)) {
+            guard usesTimelineUpdates else { return }
+            guard navigation.isProviderEnabled(.antigravity) else {
+                agyUsage.clearActivity()
+                return
+            }
             await agyUsage.pollActivity()
         }
-        .task(id: agyLocalUsageScope, priority: .utility) {
+        .task(id: LocalUsageTaskKey(enabled: navigation.isProviderEnabled(.kimi), scope: agyLocalUsageScope)) {
             guard usesTimelineUpdates else { return }
+            await pollKimiSessions(includeHistory: agyLocalUsageScope == .history)
+        }
+        .task(id: LocalUsageTaskKey(enabled: navigation.isProviderEnabled(.antigravity), scope: agyLocalUsageScope), priority: .utility) {
+            guard usesTimelineUpdates else { return }
+            guard navigation.isProviderEnabled(.antigravity) else {
+                agyUsage.clearLocalUsage()
+                return
+            }
             await agyUsage.pollLocalUsage(scope: agyLocalUsageScope)
         }
         .task(id: tracksContextPointer) {
             await pollContextPointer()
         }
         .task(id: viewModel.isExpanded) {
-            guard usesTimelineUpdates, viewModel.isExpanded else { return }
-            await agyUsage.refresh()
+            guard usesTimelineUpdates, viewModel.isExpanded, navigation.needsQuota(.antigravity) else { return }
+            await agyUsage.refresh(environment: cliEnvironment)
+        }
+        .task(id: viewModel.isExpanded && navigation.needsQuota(.kimi)) {
+            guard usesTimelineUpdates, viewModel.isExpanded, navigation.needsQuota(.kimi) else { return }
+            await kimiQuota.refresh(environment: cliEnvironment)
+        }
+    }
+
+    private struct LocalUsageTaskKey: Equatable {
+        let enabled: Bool
+        let scope: AgyLocalUsageReader.Scope
+    }
+
+    private var cliEnvironment: [String: String] {
+        CodexExecutableLocator.mergingPATH(cachedLoginShellPATH)
+    }
+
+    private func refreshQuotaAvailability(refreshShellPATH: Bool) async {
+        var shouldProbeShell = refreshShellPATH || !hasProbedLoginShellPATH
+        while !Task.isCancelled {
+            let currentCachedPATH = cachedLoginShellPATH
+            let probeShell = shouldProbeShell
+            shouldProbeShell = false
+            let (installed, resolvedPATH, didProbeShell) = await Task.detached(priority: .utility) {
+                var shellPATH = currentCachedPATH
+                let fast = IslandQuotaAvailability.detect(
+                    environment: CodexExecutableLocator.mergingPATH(shellPATH)
+                )
+                if probeShell && fast.count < IslandQuotaProvider.allCases.count {
+                    if let discovered = CodexExecutableLocator.resolveLoginShellPATH() {
+                        shellPATH = discovered
+                    }
+                    let full = IslandQuotaAvailability.detect(
+                        environment: CodexExecutableLocator.mergingPATH(shellPATH)
+                    )
+                    return (full, shellPATH, true)
+                }
+                return (fast, shellPATH, false)
+            }.value
+            guard !Task.isCancelled else { return }
+            if didProbeShell {
+                hasProbedLoginShellPATH = true
+                cachedLoginShellPATH = resolvedPATH
+            }
+            navigation.updateInstalledQuotaProviders(installed)
+            try? await Task.sleep(for: .seconds(30))
         }
     }
 
     private var agyUsageState: AgyUsageState { previewAgyUsage ?? agyUsage.state }
+    private var kimiQuotaState: KimiQuotaState { previewKimiQuota ?? kimiQuota.state }
     private var agyLocalUsage: AgyLocalUsage { previewAgyLocalUsage ?? agyUsage.localUsage }
     private var agySessions: [AgyActivity.Session] { usesTimelineUpdates ? agyUsage.runningSessions : previewAgySessions }
+    private var kimiSessions: [KimiSession] { usesTimelineUpdates ? kimiSnapshot.sessions : previewKimiSessions }
+    private var kimiLocalUsage: KimiLocalUsage { usesTimelineUpdates ? kimiSnapshot.usage : previewKimiLocalUsage }
     private var tracksContextPointer: Bool {
         usesTimelineUpdates && viewModel.isExpanded && navigation.page == .dashboard
     }
@@ -622,7 +735,41 @@ struct IslandView: View {
     }
     private var dashboardConversations: [DashboardConversation] {
         DashboardConversation.ordered(codex: viewModel.snapshot.recentThreads,
-                                      agy: agyLocalUsage.sessions, runningAgy: agySessions)
+                                      agy: agyLocalUsage.sessions, runningAgy: agySessions, kimi: kimiSessions,
+                                      enabledProviders: Set(navigation.enabledProviders))
+    }
+
+    private func pollKimiSessions(includeHistory: Bool) async {
+        guard navigation.isProviderEnabled(.kimi) else {
+            kimiSnapshot = KimiActivitySnapshot()
+            kimiPollingStartedAt = nil
+            kimiCompletionFeedback = KimiCompletionFeedback()
+            return
+        }
+        let startedAt: Date
+        if let existing = kimiPollingStartedAt {
+            startedAt = existing
+        } else {
+            let now = Date()
+            kimiPollingStartedAt = now
+            startedAt = now
+        }
+        while !Task.isCancelled {
+            var snapshot = await kimiActivity.read(
+                includeHistory: includeHistory, completionsSince: startedAt
+            )
+            guard !Task.isCancelled, navigation.isProviderEnabled(.kimi) else { return }
+            if !includeHistory {
+                snapshot.usage.daily = kimiSnapshot.usage.daily
+                snapshot.usage.hourly = kimiSnapshot.usage.hourly
+            }
+            if kimiSnapshot != snapshot { kimiSnapshot = snapshot }
+            let volume = TaskSoundPlayer.configuredCompletionVolume
+            if kimiCompletionFeedback.shouldPlay(completedPrompts: snapshot.completedPrompts, soundEnabled: volume != nil), let volume {
+                TaskSoundPlayer.playCompletion(volume: volume)
+            }
+            try? await Task.sleep(for: .seconds(1))
+        }
     }
 
     private func pollContextPointer() async {
@@ -640,11 +787,16 @@ struct IslandView: View {
     }
 
     private func resolvePopover(_ content: IslandPopoverContent) -> IslandPopoverContent? {
+        if case .reset = content, !navigation.showsQuota(.codex) { return nil }
         let conversations = dashboardConversations
         return content.resolved(in: viewModel.snapshot, dashboardThreads: conversations.map(\.codexThread)) { rank in
-            guard conversations.indices.contains(rank),
-                  case .agy(let id, let details, _) = conversations[rank] else { return nil }
-            return (id, details?.contextWindow)
+            guard conversations.indices.contains(rank) else { return nil }
+            let conversation = conversations[rank]
+            switch conversation {
+            case .agy(_, let details, _): return (conversation.id, details?.contextWindow)
+            case .kimi(let session): return (conversation.id, session.contextWindow)
+            case .codex: return nil
+            }
         }
     }
 
@@ -667,14 +819,14 @@ struct IslandView: View {
         )
         previousThreadStates = Self.threadStates(from: threads)
 
-        guard usesTimelineUpdates,
-              completionSoundEnabled else {
+        guard usesTimelineUpdates, navigation.isProviderEnabled(.codex),
+              let volume = TaskSoundPlayer.configuredCompletionVolume else {
             return
         }
         if !inputRequestedThreadIDs.isEmpty {
             TaskSoundPlayer.playApproval()
         } else if !completedThreadIDs.isEmpty {
-            TaskSoundPlayer.playCompletion(volume: completionSoundVolume)
+            TaskSoundPlayer.playCompletion(volume: volume)
         }
     }
 
@@ -808,8 +960,8 @@ struct IslandView: View {
             TokenUsageDetailPopover(usage: usage)
         case .context(_, _, let usage):
             ContextWindowPopover(usage: usage?.contextWindow)
-        case .agyContext(_, _, let usage):
-            ContextWindowPopover(usage: usage, showsLastCall: true)
+        case .sessionContext(_, _, let usage, let showsLastCall):
+            ContextWindowPopover(usage: usage, showsLastCall: showsLastCall)
         case .reset(let summary):
             ResetExpirationPopover(summary: summary)
         }
@@ -825,7 +977,7 @@ struct IslandView: View {
                 rank: rank,
                 canvasSize: canvasSize
             )
-        case .context(_, let rank, _), .agyContext(_, let rank, _):
+        case .context(_, let rank, _), .sessionContext(_, let rank, _, _):
             return islandDefaultContextPopoverPointer(
                 rank: rank,
                 canvasSize: canvasSize
@@ -844,7 +996,8 @@ struct IslandView: View {
                 let notchWidth = min(displayGeometry.notchWidth, proxy.size.width)
                 let sideWidth = max(0, (proxy.size.width - notchWidth) / 2)
                 let diameter = IslandLayout.compactQuotaDiameter(
-                    height: proxy.size.height, availableWidth: sideWidth - IslandLayout.compactSideInset
+                    height: proxy.size.height, availableWidth: sideWidth - IslandLayout.compactSideInset,
+                    count: navigation.compactQuotaProviders.count
                 )
 
                 HStack(spacing: 0) {
@@ -866,7 +1019,9 @@ struct IslandView: View {
                 HStack(spacing: 8) {
                     compactIdentity(showsTokenConsumption: false)
                     Spacer(minLength: 12)
-                    compactQuota(diameter: IslandLayout.compactQuotaDiameter(height: proxy.size.height))
+                    compactQuota(diameter: IslandLayout.compactQuotaDiameter(
+                        height: proxy.size.height, count: navigation.compactQuotaProviders.count
+                    ))
                 }
                 .padding(.horizontal, 12)
                 .frame(width: proxy.size.width, height: proxy.size.height)
@@ -894,12 +1049,13 @@ struct IslandView: View {
                 .offset(y: 0.5)
 
             if showsTokenConsumption {
+                let codexEnabled = navigation.isProviderEnabled(.codex)
                 Spacer(minLength: 0)
 
                 CompactTokenBlackHole(
-                    trigger: viewModel.tokenConsumptionGeneration,
-                    tokenCount: viewModel.snapshot.todayThreadTokens,
-                    hasRunningSession: viewModel.snapshot.hasRunningSession,
+                    trigger: codexEnabled ? viewModel.tokenConsumptionGeneration : 0,
+                    tokenCount: codexEnabled ? viewModel.snapshot.todayThreadTokens : nil,
+                    hasRunningSession: codexEnabled && viewModel.snapshot.hasRunningSession,
                     previewPhase: initialTokenConsumptionPhase
                 )
                 .frame(
@@ -914,20 +1070,23 @@ struct IslandView: View {
     }
 
     private func compactQuota(diameter: CGFloat) -> some View {
-        let gpt = viewModel.snapshot.rateLimit?.primary?.remainingPercent
-        let gemini = agyUsageState.weeklyFraction
-        return HStack(spacing: IslandLayout.compactQuotaSpacing) {
-            CompactQuotaRing(
-                provider: .gpt, remainingFraction: gpt.map { $0 / 100 }, diameter: diameter,
-                language: interfaceLanguage
-            )
-            CompactQuotaRing(
-                provider: .gemini, remainingFraction: gemini, diameter: diameter,
-                language: interfaceLanguage
-            )
+        HStack(spacing: IslandLayout.compactQuotaSpacing) {
+            ForEach(navigation.compactQuotaProviders, id: \.self) { provider in
+                CompactQuotaRing(
+                    provider: provider, remainingFraction: compactQuotaFraction(provider), diameter: diameter,
+                    language: interfaceLanguage, kimiWindow: kimiQuotaState.compactWindow?.id
+                )
+            }
         }
     }
 
+    private func compactQuotaFraction(_ provider: IslandQuotaProvider) -> Double? {
+        switch provider {
+        case .codex: return viewModel.snapshot.rateLimit?.primary.map { $0.remainingPercent / 100 }
+        case .antigravity: return agyUsageState.weeklyFraction
+        case .kimi: return kimiQuotaState.compactWindow?.remainingFraction
+        }
+    }
     @ViewBuilder
     private var expandedContent: some View {
         if usesTimelineUpdates {
@@ -960,8 +1119,10 @@ struct IslandView: View {
                     languagePreference: languagePreferenceBinding,
                     displaySelection: displaySelection,
                     previewDisplayPickerPresentation: previewDisplayPickerPresentation,
+                    previewQuotaPickerPresentation: previewQuotaPickerPresentation,
                     colorTheme: colorThemeBinding,
                     themeWatermarkEnabled: $themeWatermarkEnabled,
+                    navigation: navigation,
                     configurationService: configurationService
                 )
                 .frame(maxHeight: .infinity)
@@ -982,7 +1143,7 @@ struct IslandView: View {
                     )
             }
         }
-        .padding(.bottom, IslandLayout.expandedBottomPadding)
+        .padding(.bottom, navigation.page == .islandSettings ? IslandLayout.settingsBottomPadding : IslandLayout.expandedBottomPadding)
         .animation(
             usesTimelineUpdates ? .easeOut(duration: 0.18) : nil,
             value: navigation.page
@@ -1392,9 +1553,13 @@ struct IslandView: View {
                 activePopover = nil
                 navigation.toggleActivityChart()
             },
+            quotaProviders: navigation.quotaProviders,
             agyUsage: agyUsageState,
+            kimiQuota: kimiQuotaState,
             agyToday: agyLocalUsage.today,
             agyHistory: agyLocalUsage.history,
+            kimiUsage: kimiLocalUsage,
+            enabledProviders: Set(navigation.enabledProviders),
             plan: CodexDisplayPolicy.subscriptionPlan(
                 accountPlanType: viewModel.snapshot.account.planType,
                 rateLimitPlanType: viewModel.snapshot.rateLimit?.planType
@@ -1413,6 +1578,7 @@ struct IslandView: View {
             switch conversation {
             case .codex(let thread): return thread.reasoningEffort
             case .agy(_, let details, let running): return AgyModelDisplay(running?.model ?? details?.model).effort
+            case .kimi(let session): return session.reasoningEffort
             }
         }
         let reasoningColumnWidth = ThreadConfigurationView.reasoningColumnWidth(for: efforts)
@@ -1473,15 +1639,23 @@ struct IslandView: View {
                             },
                             onOpen: { CodexLauncher.openThread(threadID: thread.id) }
                         )
-                    case .agy(let id, let details, let running):
+                    case .agy(_, let details, let running):
                         AgyConversationRow(
                             details: details,
                             running: running,
                             activityBucketCount: activityBucketCount,
                             reasoningColumnWidth: reasoningColumnWidth,
                             onContextHover: { hovering, pointer in
-                                updateContextHover(.agyContext(sessionID: id, rank: index, usage: details?.contextWindow),
-                                                   hovering: hovering, pointer: pointer)
+                                updateContextHover(.sessionContext(id: conversation.id, rank: index, usage: details?.contextWindow,
+                                                                    showsLastCall: true), hovering: hovering, pointer: pointer)
+                            }
+                        )
+                    case .kimi(let session):
+                        KimiConversationRow(
+                            session: session, activityBucketCount: activityBucketCount, reasoningColumnWidth: reasoningColumnWidth,
+                            onContextHover: { hovering, pointer in
+                                updateContextHover(.sessionContext(id: conversation.id, rank: index, usage: session.contextWindow,
+                                                                    showsLastCall: false), hovering: hovering, pointer: pointer)
                             }
                         )
                     }
@@ -1492,7 +1666,9 @@ struct IslandView: View {
     }
 
     private var hasRunningSession: Bool {
-        viewModel.snapshot.hasRunningSession || !agySessions.isEmpty
+        (navigation.isProviderEnabled(.codex) && viewModel.snapshot.hasRunningSession)
+            || (navigation.isProviderEnabled(.antigravity) && !agySessions.isEmpty)
+            || (navigation.isProviderEnabled(.kimi) && kimiSessions.contains { $0.state == .running || $0.state == .waitingForInput })
     }
 
     private var sessionActivityColor: Color {
@@ -1500,8 +1676,13 @@ struct IslandView: View {
     }
 
     private var todayTokens: Int64? {
-        CodexDisplayPolicy.combinedTodayTokens(codex: viewModel.snapshot.todayThreadTokens,
-                                              agy: agyLocalUsage.todayTokens)
+        let kimiTodayValid = kimiLocalUsage.todayDayStart == nil
+            || kimiLocalUsage.todayDayStart == CodexUsageTimeline.calendar().startOfDay(for: Date())
+        return CodexDisplayPolicy.combinedTodayTokens(
+            codex: navigation.isProviderEnabled(.codex) ? viewModel.snapshot.todayThreadTokens : nil,
+            agy: navigation.isProviderEnabled(.antigravity) ? agyLocalUsage.todayTokens : nil,
+            kimi: navigation.isProviderEnabled(.kimi) && kimiTodayValid ? kimiLocalUsage.todayTokens : nil
+        )
     }
 
     private var headerTodayTokenText: String {
@@ -1513,14 +1694,15 @@ struct IslandView: View {
     }
 
     private var headerLifetimeTokenText: String {
-        viewModel.snapshot.usage.lifetimeTokens.map(
+        guard navigation.isProviderEnabled(.codex) else { return "--" }
+        return viewModel.snapshot.usage.lifetimeTokens.map(
             CodexDisplayPolicy.headerTokenCount
         ) ?? "--"
     }
 
     private var expandedHeaderAccessibilityLabel: String {
         let lifetime: String
-        if let tokens = viewModel.snapshot.usage.lifetimeTokens {
+        if navigation.isProviderEnabled(.codex), let tokens = viewModel.snapshot.usage.lifetimeTokens {
             lifetime = interfaceLanguage.text(
                 "累计词元 \(exactTokenCount(tokens))",
                 "Total tokens \(exactTokenCount(tokens))"
@@ -1682,14 +1864,18 @@ private struct IslandSettingsPanel: View {
     @Binding var languagePreference: IslandLanguagePreference
     @ObservedObject var displaySelection: IslandDisplaySelectionModel
     let previewDisplayPickerPresentation: Bool?
+    let previewQuotaPickerPresentation: Bool?
     @Binding var colorTheme: IslandColorTheme
     @Binding var themeWatermarkEnabled: Bool
+    @ObservedObject var navigation: IslandNavigation
     @ObservedObject var configurationService: CodexConfigurationService
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.islandInterfaceLanguage) private var language
     @Environment(\.islandColorTheme) private var theme
     @State private var showsCompletionVolume = false
+    @State private var showsQuotaPicker = false
+    @State private var showsDisplayPicker = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: IslandLayout.settingsRowSpacing) {
@@ -1709,7 +1895,7 @@ private struct IslandSettingsPanel: View {
                     .font(.system(size: IslandTypography.body, weight: .medium, design: .rounded))
                     .foregroundStyle(.white.opacity(0.26))
             }
-            .frame(height: 18)
+            .frame(height: IslandLayout.settingsHeaderHeight)
 
             LazyVGrid(
                 columns: [
@@ -1763,6 +1949,9 @@ private struct IslandSettingsPanel: View {
                 .disabled(!launchAtLoginState.allowsChanges)
             }
 
+            quotaVisibilityRow
+                .zIndex(isQuotaPickerPresented ? 2 : 0)
+
             HStack(spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -1792,6 +1981,13 @@ private struct IslandSettingsPanel: View {
 
                 IslandDisplayPicker(
                     selection: displaySelection,
+                    isPresented: Binding(
+                        get: { showsDisplayPicker },
+                        set: { presented in
+                            showsDisplayPicker = presented
+                            if presented { showsQuotaPicker = false }
+                        }
+                    ),
                     previewPresentation: previewDisplayPickerPresentation
                 )
                 .layoutPriority(1)
@@ -1869,9 +2065,28 @@ private struct IslandSettingsPanel: View {
             )
         }
         .padding(.horizontal, IslandLayout.contentHorizontalInset)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
+        .padding(.top, IslandLayout.settingsTopPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var isQuotaPickerPresented: Bool {
+        previewQuotaPickerPresentation ?? showsQuotaPicker
+    }
+
+    private var quotaVisibilityRow: some View {
+        IslandQuotaPicker(
+            navigation: navigation,
+            isPresented: Binding(
+                get: { isQuotaPickerPresented },
+                set: { presented in
+                    guard previewQuotaPickerPresentation == nil else { return }
+                    showsQuotaPicker = presented
+                    if presented { showsDisplayPicker = false }
+                }
+            ),
+            language: language, theme: theme
+        )
+        .background { settingsCardBackground.overlay(settingsCardBorder) }
     }
 
     private var completionVolumeButton: some View {
@@ -2062,14 +2277,16 @@ private struct IslandDisplayPicker: View {
     @Environment(\.islandInterfaceLanguage) private var language
     @Environment(\.islandColorTheme) private var theme
     @State private var isHovered = false
-    @State private var isPresented = false
+    @Binding private var isPresented: Bool
     private let previewPresentation: Bool?
 
     init(
         selection: IslandDisplaySelectionModel,
+        isPresented: Binding<Bool>,
         previewPresentation: Bool? = nil
     ) {
         self.selection = selection
+        _isPresented = isPresented
         self.previewPresentation = previewPresentation
     }
 
@@ -2629,14 +2846,7 @@ private struct ConversationRow: View {
     }
 
     private var trailingLabel: String {
-        switch thread.executionState {
-        case .running: return language.text("执行中", "Running")
-        case .waitingForInput: return language.text("等待输入", "Input needed")
-        case .interrupted: return language.text("已中断", "Interrupted")
-        case .failed: return language.text("失败", "Failed")
-        case .idle, .unknown:
-            return conversationUpdatedLabel(thread.updatedAt, language: language)
-        }
+        conversationStatusLabel(thread.executionState, updatedAt: thread.updatedAt, language: language)
     }
 
     private var trailingColumnWidth: CGFloat {
@@ -2649,13 +2859,7 @@ private struct ConversationRow: View {
     }
 
     private var trailingColor: Color {
-        switch thread.executionState {
-        case .running: return .green.opacity(0.72)
-        case .waitingForInput: return .yellow.opacity(0.72)
-        case .interrupted: return .orange.opacity(0.58)
-        case .failed: return .red.opacity(0.62)
-        case .idle, .unknown: return .white.opacity(rank == 0 ? 0.25 : 0.18)
-        }
+        conversationStatusColor(thread.executionState, idleOpacity: rank == 0 ? 0.25 : 0.18)
     }
 
     private var executionStateHelp: String {
@@ -2691,6 +2895,28 @@ private struct ConversationRow: View {
                 "Execution status is unavailable"
             )
         }
+    }
+}
+
+private func conversationStatusLabel(
+    _ state: ThreadExecutionState, updatedAt: Date?, language: IslandInterfaceLanguage
+) -> String {
+    switch state {
+    case .running: return language.text("执行中", "Running")
+    case .waitingForInput: return language.text("等待输入", "Input needed")
+    case .interrupted: return language.text("已中断", "Interrupted")
+    case .failed: return language.text("失败", "Failed")
+    case .idle, .unknown: return conversationUpdatedLabel(updatedAt, language: language)
+    }
+}
+
+private func conversationStatusColor(_ state: ThreadExecutionState, idleOpacity: Double) -> Color {
+    switch state {
+    case .running: return .green.opacity(0.72)
+    case .waitingForInput: return .yellow.opacity(0.72)
+    case .interrupted: return .orange.opacity(0.58)
+    case .failed: return .red.opacity(0.62)
+    case .idle, .unknown: return .white.opacity(idleOpacity)
     }
 }
 
@@ -2779,8 +3005,108 @@ private struct AgyConversationRow: View {
     private var title: String { details?.title ?? language.text("AGY 会话", "AGY session") }
 }
 
+private struct KimiConversationRow: View {
+    let session: KimiSession
+    let activityBucketCount: Int
+    let reasoningColumnWidth: CGFloat
+    let onContextHover: (Bool, CGPoint?) -> Void
+    @Environment(\.islandInterfaceLanguage) private var language
+
+    var body: some View {
+        GeometryReader { proxy in
+            let density = ThreadConfigurationDensity(availableRowWidth: proxy.size.width)
+            let title = session.title ?? language.text("Kimi Code 会话", "Kimi Code session")
+            HStack(spacing: 0) {
+                HStack(spacing: 5) {
+                    ThreadActivityIndicator(state: session.state)
+                        .frame(width: IslandLayout.activityIndicatorSlotWidth)
+                        .offset(x: activityIndicatorOffset(rowWidth: proxy.size.width, bucketCount: activityBucketCount))
+                    Text(title)
+                        .foregroundStyle(.white.opacity(session.state == .running ? 0.76 : 0.60))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .help(title)
+                }
+                .padding(.trailing, 8)
+
+                ThreadProviderLogo(provider: .kimi)
+
+                HStack(spacing: 4) {
+                    HStack(spacing: ThreadConfigurationView.spacing) {
+                        ThreadContextWindowStatusView(usage: session.contextWindow, onHoverChange: onContextHover)
+                        Color.clear.frame(width: ThreadConfigurationView.fastWidth, height: 1)
+
+                        if density.showsModel {
+                            if let model = session.model, let shortName = session.shortModelName {
+                                Text(shortName)
+                                    .font(.system(size: IslandTypography.body, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.46))
+                                    .truncationMode(.middle)
+                                    .minimumScaleFactor(0.78)
+                                    .frame(width: ThreadConfigurationView.modelWidth, alignment: .leading)
+                                    .help(model)
+                                    .accessibilityLabel(model)
+                            } else {
+                                Color.clear.frame(width: ThreadConfigurationView.modelWidth, height: 1)
+                            }
+                        }
+
+                        if density.showsReasoning, let effort = session.reasoningEffort, !effort.isEmpty {
+                            ThreadSettingBadge(text: effort, color: ThreadConfigurationView.reasoningBadgeColor(for: effort))
+                                .frame(width: reasoningColumnWidth, alignment: .leading)
+                        }
+                    }
+                    .frame(width: ThreadConfigurationView.columnWidth(for: density, reasoningWidth: reasoningColumnWidth),
+                           alignment: .leading)
+
+                    if let usage = session.tokenUsage {
+                        Text(usage.totalTokens.map(compactTokenCount) ?? "—")
+                            .font(.system(size: IslandTypography.body, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.white.opacity(0.40))
+                            .minimumScaleFactor(0.7)
+                            .frame(width: IslandLayout.threadTokenColumnWidth, alignment: .trailing)
+                            .help(tokenBreakdown(usage))
+                    } else {
+                        Color.clear.frame(width: IslandLayout.threadTokenColumnWidth)
+                    }
+
+                    Spacer(minLength: 0)
+
+                    Text(conversationStatusLabel(session.state, updatedAt: session.updatedAt, language: language))
+                        .foregroundStyle(conversationStatusColor(session.state, idleOpacity: 0.24))
+                        .minimumScaleFactor(0.82)
+                        .frame(width: language == .chinese
+                               ? IslandLayout.compactThreadTrailingColumnWidth : IslandLayout.threadTrailingColumnWidth,
+                               alignment: .trailing)
+                }
+                .padding(.leading, IslandLayout.metricCenterGutter)
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .font(.system(size: IslandTypography.body, weight: .semibold, design: .rounded))
+            .lineLimit(1)
+            .frame(height: proxy.size.height)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(session.state == .running ? "kimi-running-session" : "kimi-recent-session")
+    }
+
+    private func tokenBreakdown(_ usage: KimiSessionTokenUsage) -> String {
+        let input = chartTokenCount(usage.inputOther)
+        let cacheRead = usage.inputCacheRead.map(chartTokenCount) ?? "—"
+        let cacheWrite = chartTokenCount(usage.inputCacheCreation)
+        let output = chartTokenCount(usage.output)
+        return language.text(
+            "主 Agent 累计词元\n输入 \(input) · 缓存读取 \(cacheRead) · 缓存写入 \(cacheWrite) · 输出 \(output)",
+            "Main agent session tokens\nInput \(input) · Cache read \(cacheRead) · Cache write \(cacheWrite) · Output \(output)"
+        )
+    }
+}
+
 private struct ThreadProviderLogo: View {
-    let provider: CompactQuotaRing.Provider
+    enum Provider: String {
+        case gpt = "GPT", gemini = "Gemini", kimi = "Kimi Code"
+    }
+    let provider: Provider
     private let size: CGFloat = 12
 
     var body: some View {
@@ -2805,11 +3131,15 @@ private struct ThreadProviderLogo: View {
                 Image(systemName: "sparkle")
                     .font(.system(size: size, weight: .semibold))
                     .foregroundStyle(CompactQuotaRing.geminiAccent)
+            case .kimi:
+                Text("K")
+                    .font(.system(size: size, weight: .heavy, design: .rounded))
+                    .foregroundStyle(CompactQuotaRing.kimiAccent)
             }
         }
         .frame(width: IslandLayout.threadSourceColumnWidth, height: IslandLayout.conversationRowHeight)
-        .help(provider == .gpt ? "GPT" : "Gemini")
-        .accessibilityLabel(provider == .gpt ? "GPT" : "Gemini")
+        .help(provider.rawValue)
+        .accessibilityLabel(provider.rawValue)
     }
 }
 
@@ -3652,9 +3982,13 @@ private struct AccountActivityCard: View {
     let onResetHoverChange: (Bool, CGPoint?) -> Void
     let isActivityChartExpanded: Bool
     let onToggleActivityChart: () -> Void
+    let quotaProviders: [IslandQuotaProvider]
     let agyUsage: AgyUsageState
+    let kimiQuota: KimiQuotaState
     let agyToday: AgyUsageInterval<Date>?
     let agyHistory: AgyUsageHistory?
+    let kimiUsage: KimiLocalUsage
+    let enabledProviders: Set<IslandQuotaProvider>
     let plan: CodexSubscriptionPlan?
 
     @Environment(\.displayScale) private var displayScale
@@ -3676,9 +4010,13 @@ private struct AccountActivityCard: View {
         chartRange: Binding<TokenChartRange>,
         isActivityChartExpanded: Bool,
         onToggleActivityChart: @escaping () -> Void,
+        quotaProviders: [IslandQuotaProvider],
         agyUsage: AgyUsageState,
+        kimiQuota: KimiQuotaState,
         agyToday: AgyUsageInterval<Date>?,
         agyHistory: AgyUsageHistory?,
+        kimiUsage: KimiLocalUsage,
+        enabledProviders: Set<IslandQuotaProvider>,
         plan: CodexSubscriptionPlan?
     ) {
         self.identity = identity
@@ -3691,47 +4029,64 @@ private struct AccountActivityCard: View {
         self.onResetHoverChange = onResetHoverChange
         self.isActivityChartExpanded = isActivityChartExpanded
         self.onToggleActivityChart = onToggleActivityChart
+        self.quotaProviders = quotaProviders
         self.agyUsage = agyUsage
+        self.kimiQuota = kimiQuota
         self.agyToday = agyToday
         self.agyHistory = agyHistory
+        self.kimiUsage = kimiUsage
+        self.enabledProviders = enabledProviders
         self.plan = plan
         _avatarImage = State(initialValue: identity.avatarData.flatMap(NSImage.init(data:)))
         _chartRange = chartRange
     }
 
     private var activityBuckets: [DashboardUsageBucket] {
+        let showsCodex = enabledProviders.contains(.codex)
+        let showsAgy = enabledProviders.contains(.antigravity)
+        let showsKimi = enabledProviders.contains(.kimi)
         if isActivityChartExpanded, chartRange == .hours48 {
-            return DashboardUsageBucket.hourly(codex: hourlyUsage, agy: agyHistory?.hourly ?? [])
+            return DashboardUsageBucket.hourly(
+                codex: showsCodex ? hourlyUsage : [], agy: showsAgy ? agyHistory?.hourly ?? [] : [],
+                kimi: showsKimi ? kimiUsage.hourly : []
+            )
         }
 
         let now = Date()
         let calendar = CodexUsageTimeline.calendar()
         let days = CodexUsageTimeline.lastDaysIncludingToday(
-            from: usage.dailyUsageBuckets,
-            todayTokens: todayTokens,
-            localDailyBuckets: dailyUsage,
+            from: showsCodex ? usage.dailyUsageBuckets : [],
+            todayTokens: showsCodex ? todayTokens : nil,
+            localDailyBuckets: showsCodex ? dailyUsage : [],
             count: isActivityChartExpanded ? CodexDailyTokenUsageReader.recentDayCount : 1,
             now: now,
             calendar: calendar
         )
-        var agyDays = isActivityChartExpanded ? (agyHistory?.daily ?? []) : []
-        if let agyToday, agyToday.start == calendar.startOfDay(for: now), let day = days.last {
+        var agyDays = showsAgy && isActivityChartExpanded ? (agyHistory?.daily ?? []) : []
+        var kimiDays = showsKimi && isActivityChartExpanded ? kimiUsage.daily : []
+        if showsAgy, let agyToday, agyToday.start == calendar.startOfDay(for: now), let day = days.last {
             // Today's local total keeps updating when the chart's history is paused.
             agyDays.append(.init(start: day.startDate, counts: agyToday.counts))
         }
-        return DashboardUsageBucket.daily(codex: days, agy: agyDays)
+        if showsKimi, let tokens = kimiUsage.todayTokens,
+           kimiUsage.todayDayStart == nil || kimiUsage.todayDayStart == calendar.startOfDay(for: now),
+           let day = days.last {
+            kimiDays.append(.init(startDate: day.startDate, tokens: tokens))
+        }
+        return DashboardUsageBucket.daily(codex: days, agy: agyDays, kimi: kimiDays)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            codexAccountRow
-            Hairline()
-                .padding(.horizontal, IslandLayout.contentHorizontalInset)
-
-            GeminiAccountRow(state: agyUsage, language: language)
-
-            Hairline()
-                .padding(.horizontal, IslandLayout.contentHorizontalInset)
+            ForEach(quotaProviders, id: \.self) { provider in
+                switch provider {
+                case .codex: codexAccountRow
+                case .antigravity: GeminiAccountRow(state: agyUsage, language: language)
+                case .kimi: KimiQuotaRow(state: kimiQuota, language: language)
+                }
+                Hairline()
+                    .padding(.horizontal, IslandLayout.contentHorizontalInset)
+            }
             activityChartSection
         }
         .frame(maxWidth: .infinity, alignment: .top)
@@ -3786,9 +4141,13 @@ private struct AccountActivityCard: View {
         .padding(.vertical, IslandLayout.activityChartVerticalInset)
     }
 
+    private var usageChartStyles: [IslandQuotaProvider: UsageChartBarStyle] {
+        UsageChartBarStyle.byProvider(enabledProviders)
+    }
+
     private func activityPlot(_ buckets: [DashboardUsageBucket]) -> some View {
         VStack(spacing: 0) {
-            TokenActivityChart(buckets: buckets, range: chartRange, hoveredBucketID: hoveredBucketID) { id, hovering in
+            TokenActivityChart(buckets: buckets, range: chartRange, hoveredBucketID: hoveredBucketID, styles: usageChartStyles) { id, hovering in
                 if hovering {
                     hoveredBucketID = id
                 } else if hoveredBucketID == id {
@@ -3866,25 +4225,40 @@ private struct AccountActivityCard: View {
     }
 
     private func activityDetail(_ bucket: DashboardUsageBucket) -> some View {
-        HStack(spacing: 10) {
+        ViewThatFits(in: .horizontal) {
+            activityValues(bucket, compact: false)
+            activityValues(bucket, compact: true)
+        }
+    }
+
+    private func activityValues(_ bucket: DashboardUsageBucket, compact: Bool) -> some View {
+        let styles = usageChartStyles
+        return HStack(spacing: compact ? 6 : 10) {
             Text(usageBucketDateText(bucket.id, language: language))
                 .font(.system(size: IslandTypography.body, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.white.opacity(0.52))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-            chartValue("codex", tokens: bucket.codexTokens, outlined: false)
-            chartValue("antigravity", tokens: bucket.agyCounts?.totalTokens, outlined: true)
-                .help(bucket.agyCounts.map { agyTokenBreakdown($0, language: language) } ?? "")
+            if let style = styles[.codex] {
+                chartValue(.codex, tokens: bucket.codexTokens, style: style)
+            }
+            if let style = styles[.antigravity] {
+                chartValue(.antigravity, tokens: bucket.agyCounts?.totalTokens, style: style, label: compact ? "agy" : nil)
+                    .help(bucket.agyCounts.map { agyTokenBreakdown($0, language: language) } ?? "")
+            }
+            if let style = styles[.kimi] {
+                chartValue(.kimi, tokens: bucket.kimiTokens, style: style)
+            }
         }
     }
 
-    private func chartValue(_ provider: String, tokens: Int64?, outlined: Bool) -> some View {
+    private func chartValue(_ provider: IslandQuotaProvider, tokens: Int64?, style: UsageChartBarStyle, label: String? = nil) -> some View {
         let value = tokens.map(chartTokenCount) ?? "—"
         return HStack(spacing: 4) {
-            TokenChartSlimBar(height: 8, width: 5, color: theme.accent.opacity(0.88), outlined: outlined)
+            TokenChartSlimBar(height: 8, width: 5, color: theme.accent.opacity(0.88), style: style)
                 .accessibilityHidden(true)
-            Text(provider)
+            Text(label ?? provider.rawValue)
                 .font(.system(size: IslandTypography.body, weight: .medium, design: .rounded))
                 .foregroundStyle(.white.opacity(0.52))
             Text(value)
@@ -3894,7 +4268,7 @@ private struct AccountActivityCard: View {
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(provider)
+        .accessibilityLabel(provider.label)
         .accessibilityValue(tokens.map(exactTokenCount) ?? language.text("暂无数据", "Unavailable"))
     }
 }
@@ -4092,8 +4466,9 @@ private struct TokenChartSlimBar: View {
     let height: CGFloat
     let width: CGFloat
     let color: Color
-    let outlined: Bool
-    var joinedEdge: VerticalEdge? = nil
+    let style: UsageChartBarStyle
+    var joinedTop = false
+    var joinedBottom = false
 
     @Environment(\.displayScale) private var displayScale
 
@@ -4102,17 +4477,31 @@ private struct TokenChartSlimBar: View {
             if height > 0 && width > 0 {
                 let radius = min(height, width) / 2
                 let shape = UnevenRoundedRectangle(
-                    topLeadingRadius: joinedEdge == .top ? 0 : radius,
-                    bottomLeadingRadius: joinedEdge == .bottom ? 0 : radius,
-                    bottomTrailingRadius: joinedEdge == .bottom ? 0 : radius,
-                    topTrailingRadius: joinedEdge == .top ? 0 : radius
+                    topLeadingRadius: joinedTop ? 0 : radius,
+                    bottomLeadingRadius: joinedBottom ? 0 : radius,
+                    bottomTrailingRadius: joinedBottom ? 0 : radius,
+                    topTrailingRadius: joinedTop ? 0 : radius
                 )
-                if outlined {
-                    shape.strokeBorder(color, lineWidth: max(0.8, 1 / max(1, displayScale)))
-                } else {
+                let strokeWidth = max(0.8, 1 / max(1, displayScale))
+                switch style {
+                case .solid:
                     shape.fill(
                         LinearGradient(colors: [color, color.opacity(0.58)], startPoint: .top, endPoint: .bottom)
                     )
+                case .outlined:
+                    shape.strokeBorder(color, lineWidth: strokeWidth)
+                case .tinted:
+                    shape.fill(color.opacity(0.08))
+                        .overlay {
+                            TokenChartHatching()
+                                .stroke(color.opacity(0.68), style: StrokeStyle(
+                                    lineWidth: min(0.64, height * 0.32), lineCap: .round
+                                ))
+                                .clipShape(shape)
+                        }
+                        .overlay {
+                            shape.strokeBorder(color.opacity(0.85), lineWidth: min(strokeWidth, height * 0.24))
+                        }
                 }
             }
         }
@@ -4120,10 +4509,30 @@ private struct TokenChartSlimBar: View {
     }
 }
 
+private struct TokenChartHatching: Shape {
+    func path(in rect: CGRect) -> Path {
+        let spacing: CGFloat = 2.8
+        let rise = rect.width * 0.65
+        let lineCount = Int(((rect.height + rise) / (spacing * 2)).rounded(.up))
+        return Path { path in
+            for index in -lineCount...lineCount {
+                let stagger = CGFloat(index % 3) * 0.16
+                let center = rect.midY + CGFloat(index) * spacing + stagger
+                path.move(to: CGPoint(x: rect.minX, y: center + rise / 2))
+                path.addQuadCurve(
+                    to: CGPoint(x: rect.maxX, y: center - rise / 2 + stagger),
+                    control: CGPoint(x: rect.midX, y: center + (index.isMultiple(of: 2) ? 0.25 : -0.25))
+                )
+            }
+        }
+    }
+}
+
 private struct TokenActivityChart: View {
     let buckets: [DashboardUsageBucket]
     let range: TokenChartRange
     let hoveredBucketID: DashboardUsageBucket.ID?
+    let styles: [IslandQuotaProvider: UsageChartBarStyle]
     let onHover: (DashboardUsageBucket.ID, Bool) -> Void
     @Environment(\.displayScale) private var displayScale
     @Environment(\.islandInterfaceLanguage) private var language
@@ -4148,7 +4557,7 @@ private struct TokenActivityChart: View {
                     ForEach(buckets) { bucket in
                         let color = theme.accent.opacity(hoveredBucketID == bucket.id ? 0.98 : 0.76)
                         let help = bucketHelp(bucket)
-                        let heights = barHeights(bucket, maximum: maximum, height: proxy.size.height, minimum: minimumHeight)
+                        let segments = barSegments(bucket, maximum: maximum, height: proxy.size.height, minimum: minimumHeight)
 
                         ZStack(alignment: .bottom) {
                             Color.clear
@@ -4161,14 +4570,14 @@ private struct TokenActivityChart: View {
                             }
 
                             VStack(spacing: 0) {
-                                TokenChartSlimBar(
-                                    height: heights.agy, width: barWidth, color: color, outlined: true,
-                                    joinedEdge: heights.codex > 0 ? .bottom : nil
-                                )
-                                TokenChartSlimBar(
-                                    height: heights.codex, width: barWidth, color: color, outlined: false,
-                                    joinedEdge: heights.agy > 0 ? .top : nil
-                                )
+                                ForEach(segments.indices, id: \.self) { index in
+                                    let segment = segments[index]
+                                    TokenChartSlimBar(
+                                        height: segment.height, width: barWidth,
+                                        color: color, style: segment.style,
+                                        joinedTop: index > 0, joinedBottom: index + 1 < segments.count
+                                    )
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -4183,28 +4592,37 @@ private struct TokenActivityChart: View {
         }
     }
 
-    private func barHeights(
+    private func barSegments(
         _ bucket: DashboardUsageBucket, maximum: Double, height: CGFloat, minimum: CGFloat
-    ) -> (codex: CGFloat, agy: CGFloat) {
+    ) -> [(style: UsageChartBarStyle, height: CGFloat)] {
         let total = bucket.totalTokens
-        guard total > 0 else { return (0, 0) }
+        guard total > 0 else { return [] }
         let stackHeight = max(min(minimum, height), height * CGFloat(total / maximum))
-        let codex = bucket.codexTokens ?? 0
-        guard codex > 0 else { return (0, stackHeight) }
-        guard (bucket.agyCounts?.totalTokens ?? 0) > 0 else { return (stackHeight, 0) }
-
-        // Keep both segments legible within the height of their combined total.
-        let minimumSegment = min(minimum, stackHeight) / 2
-        let split = stackHeight * CGFloat(Double(codex) / total)
-        let codexHeight = min(stackHeight - minimumSegment, max(minimumSegment, split))
-        return (codexHeight, stackHeight - codexHeight)
+        let values: [(IslandQuotaProvider, Int64)] = [
+            (.kimi, bucket.kimiTokens ?? 0), (.antigravity, bucket.agyCounts?.totalTokens ?? 0),
+            (.codex, bucket.codexTokens ?? 0)
+        ]
+        let present = values.compactMap { provider, tokens -> (UsageChartBarStyle, Int64)? in
+            guard tokens > 0, let style = styles[provider] else { return nil }
+            return (style, tokens)
+        }
+        guard !present.isEmpty else { return [] }
+        let minimumSegment = min(1.5, stackHeight / CGFloat(present.count))
+        let scalable = stackHeight - minimumSegment * CGFloat(present.count)
+        return present.map { style, tokens in
+            (style, minimumSegment + scalable * CGFloat(Double(tokens) / total))
+        }
     }
 
     private func bucketHelp(_ bucket: DashboardUsageBucket) -> String {
         let date = usageBucketDateText(bucket.id, language: language)
         let codex = bucket.codexTokens.map(exactTokenCount) ?? "—"
         let agy = bucket.agyCounts.map { exactTokenCount($0.totalTokens) } ?? "—"
-        return "\(date) · codex \(codex) · antigravity \(agy)"
+        let kimi = bucket.kimiTokens.map(exactTokenCount) ?? "—"
+        let values: [(IslandQuotaProvider, String)] = [(.codex, codex), (.antigravity, agy), (.kimi, kimi)]
+        return ([date] + values.compactMap { provider, value in
+            styles[provider] != nil ? "\(provider.label) \(value)" : nil
+        }).joined(separator: " · ")
     }
 }
 
@@ -4213,18 +4631,21 @@ struct AccountQuotaWindow: View {
     let fraction: Double?
     let detail: String
     var rounding: FloatingPointRoundingRule = .toNearestOrEven
+    var compact = false
 
     var body: some View {
         let color = quotaRemainingColor(fraction.map { $0 * 100 }, unavailableColor: .clear)
         let percent = fraction?.formatted(.percent.precision(.fractionLength(0...1)).rounded(rule: rounding)) ?? "—"
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: compact ? 2 : 4) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(title)
-                    .font(.system(size: IslandTypography.body, weight: .semibold, design: .rounded))
+                    .font(.system(size: compact ? 10.5 : IslandTypography.body, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white.opacity(0.56))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
                 Text(percent)
-                    .font(.system(size: 21, weight: .semibold, design: .rounded))
+                    .font(.system(size: compact ? 14 : 21, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(fraction == nil ? 0.35 : 0.93))
                     .lineLimit(1)
@@ -4236,10 +4657,10 @@ struct AccountQuotaWindow: View {
                     Capsule().fill(color).frame(width: geometry.size.width * (fraction ?? 0))
                 }
             }
-            .frame(height: 7)
+            .frame(height: compact ? 4 : 7)
             .accessibilityHidden(true)
             Text(detail)
-                .font(.system(size: IslandTypography.body, weight: .medium, design: .rounded))
+                .font(.system(size: compact ? 9.5 : IslandTypography.body, weight: .medium, design: .rounded))
                 .foregroundStyle(.white.opacity(0.48))
                 .lineLimit(1)
                 .minimumScaleFactor(0.82)
@@ -4292,17 +4713,6 @@ private struct QuotaMetric: View {
                 ResetSummaryLine(summary: resetSummary, onHoverChange: onResetHoverChange)
                     .fixedSize(horizontal: true, vertical: true)
                     .layoutPriority(1)
-            }
-
-            Spacer(minLength: 4)
-
-            if let paceAssessment {
-                Text(paceLabel(for: paceAssessment.pace))
-                    .font(.system(size: IslandTypography.body, weight: .semibold, design: .rounded))
-                    .foregroundStyle(paceColor(for: paceAssessment.pace))
-                    .lineLimit(1)
-                    .help(paceHelp(for: paceAssessment))
-                    .accessibilityLabel(paceHelp(for: paceAssessment))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -4366,71 +4776,6 @@ private struct QuotaMetric: View {
         guard let date else { return nil }
         let timestamp = quotaResetDateText(date, language: language)
         return language.text("\(timestamp) 重置", "Resets \(timestamp)")
-    }
-
-    private var paceAssessment: QuotaConsumptionPaceAssessment? {
-        CodexDisplayPolicy.quotaConsumptionPace(window: window)
-    }
-
-    private func paceLabel(for pace: QuotaConsumptionPace) -> String {
-        switch pace {
-        case .slow:
-            return language.text("消耗偏慢", "Below pace")
-        case .normal:
-            return language.text("节奏正常", "On pace")
-        case .warning:
-            return language.text("轻度告急", "Caution")
-        case .critical:
-            return language.text("严重告急", "Critical")
-        }
-    }
-
-    private func paceColor(for pace: QuotaConsumptionPace) -> Color {
-        switch pace {
-        case .slow:
-            return .purple
-        case .normal:
-            return .green
-        case .warning:
-            return .yellow
-        case .critical:
-            return .red
-        }
-    }
-
-    private func paceHelp(for assessment: QuotaConsumptionPaceAssessment) -> String {
-        let used = Int(assessment.usedPercent.rounded())
-        let remaining = Int(assessment.remainingPercent.rounded())
-        let elapsed = Int(assessment.elapsedPercent.rounded())
-        let projectedRemaining = Int(
-            assessment.projectedRemainingPercentAtReset.rounded()
-        )
-        let coverage = Int(
-            min(999, max(0, assessment.runwayCoverageRatio * 100)).rounded()
-        )
-
-        switch assessment.pace {
-        case .slow:
-            return language.text(
-                "本周期已过 \(elapsed)%，已用 \(used)%；按当前平均速度，重置时预计仍余 \(projectedRemaining)%",
-                "\(elapsed)% elapsed and \(used)% used; about \(projectedRemaining)% is projected to remain at reset"
-            )
-        case .normal where remaining >= 50:
-            return language.text(
-                "当前剩余 \(remaining)%：余量充足，短时集中使用不会触发告急",
-                "\(remaining)% remains; short bursts do not trigger an alert while capacity is ample"
-            )
-        case .normal:
-            return language.text(
-                "当前剩余 \(remaining)%：按当前平均速度仍可覆盖到重置，暂不需要调整",
-                "\(remaining)% remains; projected runway reaches the reset, so no action is needed"
-            )
-        case .warning, .critical:
-            return language.text(
-                "当前剩余 \(remaining)%：按当前平均速度约能覆盖剩余周期的 \(coverage)%",
-                "\(remaining)% remains; projected runway covers about \(coverage)% of the time until reset"
-            )
-        }
     }
 }
 
@@ -4697,13 +5042,14 @@ private struct Hairline: View {
 }
 
 private struct CompactQuotaRing: View {
-    enum Provider { case gpt, gemini }
     static let geminiAccent = Color(red: 0.73, green: 0.73, blue: 1)
+    static let kimiAccent = Color(red: 0.62, green: 0.79, blue: 1)
 
-    let provider: Provider
+    let provider: IslandQuotaProvider
     let remainingFraction: Double?
     let diameter: CGFloat
     let language: IslandInterfaceLanguage
+    let kimiWindow: KimiQuotaWindow.ID?
 
     var body: some View {
         let fraction = min(1, max(0, remainingFraction ?? 0))
@@ -4730,7 +5076,7 @@ private struct CompactQuotaRing: View {
             VStack(spacing: 0) {
                 if diameter >= 22 {
                     switch provider {
-                    case .gpt:
+                    case .codex:
                         if let logo = AppResources.openAIBlossom {
                             Image(nsImage: logo)
                                 .resizable()
@@ -4746,10 +5092,16 @@ private struct CompactQuotaRing: View {
                                 .font(.system(size: 5.5, weight: .bold, design: .rounded))
                                 .foregroundStyle(.white.opacity(0.66))
                         }
-                    case .gemini:
+                    case .antigravity:
                         Image(systemName: "sparkle")
                             .font(.system(size: logoSize, weight: .semibold))
                             .foregroundStyle(Self.geminiAccent)
+                            .offset(y: -1)
+                            .frame(height: 7)
+                    case .kimi:
+                        Text("K")
+                            .font(.system(size: logoSize, weight: .heavy, design: .rounded))
+                            .foregroundStyle(Self.kimiAccent)
                             .offset(y: -1)
                             .frame(height: 7)
                     }
@@ -4764,12 +5116,18 @@ private struct CompactQuotaRing: View {
         }
         .frame(width: diameter, height: diameter)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            provider == .gpt
-                ? language.text("GPT 主额度剩余", "GPT primary quota remaining")
-                : language.text("Gemini 每周额度剩余", "Gemini weekly quota remaining")
-        )
+        .accessibilityLabel(quotaLabel)
         .accessibilityValue(remainingFraction == nil ? language.text("暂无数据", "Unavailable") : percentage)
+    }
+
+    private var quotaLabel: String {
+        switch provider {
+        case .codex: return language.text("GPT 主额度剩余", "GPT primary quota remaining")
+        case .antigravity: return language.text("Gemini 每周额度剩余", "Gemini weekly quota remaining")
+        case .kimi:
+            let title = kimiWindow.map { " " + $0.title(language: language) } ?? ""
+            return language.text("Kimi Code\(title)额度剩余", "Kimi Code\(title) quota remaining")
+        }
     }
 
     private var percentage: String {
@@ -4783,7 +5141,12 @@ private struct CompactQuotaRing: View {
 
     private var valueColor: Color {
         guard remainingFraction != nil else { return .white.opacity(0.43) }
-        return provider == .gemini && diameter < 22 ? Self.geminiAccent : .white.opacity(0.93)
+        guard diameter < 22 else { return .white.opacity(0.93) }
+        switch provider {
+        case .codex: return .white.opacity(0.93)
+        case .antigravity: return Self.geminiAccent
+        case .kimi: return Self.kimiAccent
+        }
     }
 }
 
@@ -4947,7 +5310,7 @@ private func contextWindowHelp(
     )
 }
 
-private func quotaResetDateText(
+func quotaResetDateText(
     _ date: Date,
     language: IslandInterfaceLanguage
 ) -> String {

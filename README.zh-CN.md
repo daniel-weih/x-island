@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-x-island 是一个 macOS 顶部悬浮状态岛，用来查看 Codex 和 Antigravity 的额度、词元用量和会话状态。默认保持收起，鼠标移入后展开，可查看最近会话的模型、推理强度和上下文占用。
+x-island 是一个 macOS 顶部悬浮状态岛，用来查看 Codex、Antigravity 和 Kimi Code 的额度、词元用量和会话状态。默认保持收起，鼠标移入后展开，可查看最近会话的模型、推理强度和上下文占用。
 
 Codex 的账户、用量和会话索引来自本机 `codex app-server` 的只读接口。会话配置来自该会话本地 rollout 中最近一次 `thread_settings_applied`。Profile 昵称和头像通过 Codex App 当前使用的 Profile 接口按需读取，认证 token 只在请求期间保留于内存，不会写盘或输出到日志。x-island 不会解析会话消息正文，也不会调用消耗 reset credit 的接口。
 
@@ -40,7 +40,7 @@ Codex 的账户、用量和会话索引来自本机 `codex app-server` 的只读
 
 ## 词元用量
 
-顶部「今日」合计本机的 Codex 与 AGY 词元。展开「用量」可查看最近 30 天或 48 小时的堆叠柱图，每根柱子下方实心部分是 Codex，上方空心部分是 AGY。悬停柱子可查看该时段的两项用量，悬停 Codex 会话的累计词元可查看输入、缓存输入、输出和推理明细。 [统计口径与费率来源](docs/token-estimate.md)
+顶部「今日」合计已启用的本机 CLI（Codex、Antigravity 与 Kimi Code）词元用量。展开「用量」可查看最近 30 天或 48 小时的堆叠柱图，柱体按已启用的 CLI 顺序区分样式：单 CLI 为实心，双 CLI 为实心与空心，三 CLI 依次为实心（Codex）、斜纹（Antigravity）与空心（Kimi Code）。悬停柱子可查看该时段各 CLI 的用量，悬停会话累计词元可查看对应明细。 [统计口径与费率来源](docs/token-estimate.md)
 
 ## 安装与运行
 
@@ -115,7 +115,7 @@ agy plugin install "/Applications/x-island.app/Contents/Resources/AgyActivityPlu
 
 新开的 AGY 会话会加载插件。Codex 或 AGY 有会话在执行时，圆点会做呼吸动画。插件只在本机保存临时的执行记录。
 
-Codex 和 AGY 会话在面板底部混排，执行中的会话优先，其余按最近更新时间排列，超过可见行数时可滚动查看。
+Codex、AGY 和 Kimi Code 会话在面板底部混排，执行中的会话优先，其余按最近更新时间排列，超过可见行数时可滚动查看。
 
 ### 开发与验证
 
@@ -164,13 +164,13 @@ swift run x-island --render-preview dist/previews
 - 顶部居中、全 Space 可见的无边框悬浮面板，并适配刘海屏与普通外接屏
 - 鼠标进入实体刘海区域自动展开，离开刘海和展开面板后自动收起
 - 收起态左侧显示本机消息触发的全部模型调用当日 Token 新增量；检测到 Token 持续消耗时，粒子从刘海侧向当日用量方向流动；有会话执行时亮绿点，否则显示灰点
-- 主额度的剩余比例、下次重置时间及相对使用节奏
+- 显示 Codex、Antigravity 和 Kimi Code 的剩余额度和重置时间。在设置的「订阅额度显示」下拉框中可启用已安装的 CLI，并分别选择展开态和收起态是否显示。收起态最多显示三项。Kimi Code 显示本机 CLI 已登录账号返回的套餐名称和额度窗口。
 - `rateLimitResetCredits.availableCount` 显示可用 reset 次数；悬停可查看全部可用次数的到期时间
-- Profile 头像、昵称、账户累计词元，以及合并展示 Codex 和 AGY 用量的柱图，可查看近 30 日或 48 小时
+- Profile 头像、昵称、Codex 账户累计词元，以及合并展示已启用 CLI（Codex、Antigravity 与 Kimi Code）用量的柱图，可查看近 30 日或 48 小时
 - 点击展开态的非会话区域可激活 Codex App，右上角依次提供截图复制、模型评分与价格、x-island 设置和退出按钮
 - 灵动岛设置支持状态动效、Token 消耗动效、任务完成音效、品牌配色、界面语言、显示器选择与开机启动；任务完成音效与开机启动默认关闭；显示位置默认自动，也可固定到内建屏或任一已连接外接屏，目标屏断开时临时回退并在重连后自动恢复
 - 配色旁的背景图开关默认开启并独立保存，关闭后可保留主题颜色而不显示背景图，切换主题也会沿用该偏好。
-- Codex 账户套餐，以及最近 Codex 会话的精简模型名（如 `5.6-Sol`）、推理强度和速度档位。执行中的任务优先展示，会话列表用 GPT 和 Gemini 图标标识来源。
+- Codex 账户套餐，以及最近会话的精简模型名（如 `5.6-Sol`）、推理强度和速度档位。执行中的任务优先展示，会话列表用 GPT、Gemini 和 Kimi 图标标识来源。
 - 最近三条会话的近实时执行状态：执行中、空闲、已中断或失败
 - 最近三条会话的累计 Token；悬停数值可查看输入、缓存输入、输出与推理输出明细
 - 点击会话整行可通过官方 `codex://threads/<thread-id>` 深链在 Codex App 中打开
@@ -197,6 +197,8 @@ swift run x-island --render-preview dist/previews
 本地 rollout 解析使用滚动内存缓存：未变化的文件只检查元数据，追加内容只从上次文件末尾继续读取，跨小时或日期时仅裁剪过期桶，不再重新扫描最近 30 天。Codex 今日柱使用本机结果，历史日用量结合账户汇总与本机日志。最近会话列表、执行状态、累计词元和分时用量每秒刷新，本地全量会话索引每 15 秒刷新，额度每 5 分钟轮询，账户统计使用 5 分钟缓存，Profile 身份使用 15 分钟缓存。退出应用时子进程会一并结束。
 
 Antigravity 的账户信息和额度通过本机 `agy` CLI 获取。程序优先读取状态行中的数据，必要时用 `agy usage --json` 查询额度。词元用量来自 `~/.gemini/antigravity-cli/brain` 下的本机日志，会话标题来自 `conversation_summaries.db`，上下文用量来自本机 `conversations` 数据库。可选的活动插件将临时会话标记写入 `~/Library/Caches/x-island/agy-activity`。
+
+Kimi Code 的额度和当前已登录账号的套餐名称通过短时本机回环服务 `kimi web --json --no-open --host 127.0.0.1 --port 0` 只读获取，不发送提示词也不打开浏览器。会话执行状态、上下文占用与本地词元用量只读解析自 `$KIMI_CODE_HOME`（默认 `~/.kimi-code`）下的 `sessions/*/*/agents/main/wire.jsonl`、`state.json`、`config.toml` 及 `locks/sessions` 活跃锁文件。
 
 ## 第三方素材
 

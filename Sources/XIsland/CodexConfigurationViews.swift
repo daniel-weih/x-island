@@ -92,7 +92,6 @@ struct CodexModelInformationPage: View {
     @State private var showsUpdateDetails = false
 
     var body: some View {
-        let olderModelIDs = service.configuration?.supersededModelIDs ?? []
         VStack(spacing: 6) {
             HStack(spacing: 6) {
                 Button(action: onBack) { Image(systemName: "chevron.left") }.buttonStyle(.plain)
@@ -138,15 +137,14 @@ struct CodexModelInformationPage: View {
                             .font(.system(size: 10)).foregroundStyle(.white.opacity(0.4))
                             Divider().overlay(.white.opacity(0.08)).gridCellUnsizedAxes(.horizontal)
                             ForEach(service.configuration?.pricingModels ?? [], id: \.id) { model in
-                                let isOlder = olderModelIDs.contains(model.id)
                                 let rate = service.configuration?.rate(for: model.id)
                                 GridRow {
                                     Text(model.displayName).lineLimit(1)
-                                        .foregroundStyle(.white.opacity(isOlder ? 0.4 : 0.8))
+                                        .foregroundStyle(.white.opacity(0.8))
                                         .help(model.displayName)
-                                    priceCell(rate?.input, isOlder: isOlder)
-                                    priceCell(rate?.cachedInput, isOlder: isOlder)
-                                    priceCell(rate?.output, isOlder: isOlder)
+                                    priceCell(rate?.input)
+                                    priceCell(rate?.cachedInput)
+                                    priceCell(rate?.output)
                                 }
                             }
                         }
@@ -189,11 +187,11 @@ struct CodexModelInformationPage: View {
     private func metadata(_ title: String, _ value: String) -> some View {
         HStack { Text(title).foregroundStyle(.white.opacity(0.5)); Spacer(); Text(value).monospacedDigit() }
     }
-    private func priceCell(_ value: Double?, isOlder: Bool) -> some View {
+    private func priceCell(_ value: Double?) -> some View {
         let format = FloatingPointFormatStyle<Double>.Currency(code: "USD", locale: Locale(identifier: "en_US"))
             .precision(.fractionLength(2...6))
         return Text(value.map { $0.formatted(format) } ?? "—").monospacedDigit()
-            .font(.system(size: 10)).foregroundStyle(.white.opacity(isOlder ? 0.4 : 0.65))
+            .font(.system(size: 10)).foregroundStyle(.white.opacity(0.65))
             .frame(minWidth: 44, alignment: .trailing)
     }
     private func date(_ date: Date?) -> String {

@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-x-island is a floating status island for Codex and Antigravity on macOS. It stays compact by default and expands on hover to show account limits, token usage, and recent sessions with their models, reasoning effort, and context usage.
+x-island is a floating status island for Codex, Antigravity, and Kimi Code on macOS. It stays compact by default and expands on hover to show account limits, token usage, and recent sessions with their models, reasoning effort, and context usage.
 
 Codex account details, usage, and the thread index come from read-only endpoints exposed by the local `codex app-server`. Per-thread configuration comes from the latest `thread_settings_applied` event in that thread's local rollout. The profile name and avatar are fetched on demand from the Profile endpoint used by the Codex App. The authentication token stays in memory for the request and is never written to disk or logs. x-island does not parse message bodies or call endpoints that consume reset credits.
 
@@ -40,7 +40,7 @@ In the app, AA scores and API prices refresh automatically every **7 days** by d
 
 ## Token usage
 
-The header’s daily total combines local Codex and AGY usage. Expand **Usage** to see a shared 30-day or 48-hour chart. Each bar shows Codex as the solid base and AGY as the hollow segment above it. Hover over a bar to see both counts for that time. Hover over a Codex session’s total to see its input, cached input, output, and reasoning counts. [Usage details and pricing sources](docs/token-estimate.md)
+The header’s daily total combines local usage from all enabled CLIs (Codex, Antigravity, and Kimi Code). Expand **Usage** to see a shared 30-day or 48-hour chart. Bars distinguish enabled CLIs in display order: one CLI uses a solid fill, two use solid and hollow segments, and three use solid (Codex), hatched (Antigravity), and hollow (Kimi Code) segments. Hover over a bar to see each provider’s count for that time. Hover over a session’s total to see its token breakdown. [Usage details and pricing sources](docs/token-estimate.md)
 
 ## Install and Run
 
@@ -115,7 +115,7 @@ agy plugin install "/Applications/x-island.app/Contents/Resources/AgyActivityPlu
 
 Start a new AGY session to load the plugin. The status dot pulses while Codex or AGY is executing a turn. The plugin writes only temporary local activity markers.
 
-Codex and AGY sessions share the dashboard list. Active sessions appear first, and recent sessions are ordered by last update. Scroll to see the rest of the list.
+Codex, AGY, and Kimi Code sessions share the dashboard list. Active sessions appear first, and recent sessions are ordered by last update. Scroll to see the rest of the list.
 
 ### Development and Validation
 
@@ -164,13 +164,13 @@ swift run x-island --render-preview dist/previews
 - A centered, borderless floating panel visible across all Spaces, adapted for both notched Mac displays and standard external displays
 - Automatic expansion when the pointer enters the physical notch area, followed by automatic collapse after the pointer leaves both the notch and expanded panel
 - Today's token increase across all locally triggered model calls in the left side of the compact island; while tokens are being consumed continuously, particles flow from the notch toward the daily-token total; the status dot is green while any thread is running and gray otherwise
-- Remaining primary rate-limit percentage, next reset time, and reset-relative usage pace
+- Remaining quota and reset times for Codex, Antigravity, and Kimi Code. The **Subscription quotas** picker in settings enables each installed CLI and controls its expanded and compact displays. Up to three quotas fit in the compact island. Kimi Code shows the plan name and quota windows returned for the account signed in to its local CLI.
 - Available reset credits from `rateLimitResetCredits.availableCount`, with all expiration times available on hover
-- Profile avatar and name, lifetime account tokens, and a shared Codex and AGY usage chart for the latest 30 calendar days or 48 hours
+- Profile avatar and name, lifetime Codex account tokens, and a shared usage chart for all enabled CLIs (Codex, Antigravity, and Kimi Code) over the latest 30 calendar days or 48 hours
 - Activation of the Codex App by clicking a non-thread area in the expanded island; the top-right actions copy a screenshot, open model scores and prices, open x-island settings, or quit x-island
 - Settings for status animation, token-consumption animation, task-completion sound, color theme, interface language, target display, and launch at login; the completion sound and launch at login are disabled by default; target display defaults to automatic and can be pinned to the built-in display or any connected external display, with temporary fallback after disconnection and automatic restoration after reconnection
 - The Background switch beside the color themes defaults to on and is saved independently, so any theme can keep its colors without showing the background image.
-- Codex account plan, plus the compact model name (for example `5.6-Sol`), reasoning effort, and speed tier for recent Codex sessions. Running sessions appear first, with GPT and Gemini logos identifying the provider.
+- Codex account plan, plus the compact model name (for example `5.6-Sol`), reasoning effort, and speed tier for recent sessions. Running sessions appear first, with GPT, Gemini, and Kimi logos identifying the provider.
 - Near-real-time execution state for the three most recent threads: running, idle, interrupted, or failed
 - Cumulative token usage for the three most recent threads, with input, cached-input, output, and reasoning-output details on hover
 - Opening a thread in the Codex App by clicking its row through the official `codex://threads/<thread-id>` deep link
@@ -197,6 +197,8 @@ x-island also discovers local CLI/App threads, forks, and sub-agents read-only u
 Local rollout parsing uses a rolling in-memory cache: unchanged files only require a metadata check, appended files are parsed from the previous end offset, and hour/day boundaries trim expired buckets without rescanning the previous 30 days. Codex usage uses local records for today and combines account history with local records for earlier days. The recent-thread list, execution state, cumulative tokens, and hourly usage refresh every second; the complete local thread index refreshes every 15 seconds; limits are polled every 5 minutes; account statistics use a 5-minute cache; and profile identity uses a 15-minute cache. Child processes exit together with the app.
 
 For Antigravity, x-island reads account information and quota windows through the installed `agy` CLI. It reads the status line first and falls back to `agy usage --json` for quotas. Token counts come from local transcript logs under `~/.gemini/antigravity-cli/brain`, session titles from `conversation_summaries.db`, and context usage from the local `conversations` databases. The optional activity plugin writes temporary session markers under `~/Library/Caches/x-island/agy-activity`.
+
+For Kimi Code, x-island reads quota windows and the signed-in account’s plan name through a short-lived local `kimi web --json --no-open --host 127.0.0.1 --port 0` server over loopback without sending prompts or opening a browser. Session activity, context usage, and local token counts are read read-only from `$KIMI_CODE_HOME` (default `~/.kimi-code`), including `sessions/*/*/agents/main/wire.jsonl`, `state.json`, `config.toml`, and active session locks under `locks/sessions`.
 
 ## Third-party Assets
 

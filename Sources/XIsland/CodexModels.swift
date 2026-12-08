@@ -7,10 +7,13 @@ enum CodexDisplayPolicy {
     static let recentThreadFetchLimit = 12
     static let resetCreditExpiryWarningInterval: TimeInterval = 7 * 24 * 60 * 60
 
-    static func combinedTodayTokens(codex: Int64?, agy: Int64?) -> Int64? {
-        guard let codex, let agy else { return codex ?? agy }
-        let (total, overflow) = codex.addingReportingOverflow(agy)
-        return overflow ? .max : total
+    static func combinedTodayTokens(codex: Int64?, agy: Int64?, kimi: Int64? = nil) -> Int64? {
+        let available = [codex, agy, kimi].compactMap { $0 }
+        guard !available.isEmpty else { return nil }
+        return available.reduce(0) { subtotal, value in
+            let (total, overflow) = subtotal.addingReportingOverflow(value)
+            return overflow ? .max : total
+        }
     }
 
     /// Keeps active work visible when the compact dashboard has fewer rows than
@@ -59,75 +62,6 @@ enum CodexDisplayPolicy {
     ) -> Bool {
         let interval = expiration.timeIntervalSince(now)
         return interval >= 0 && interval <= resetCreditExpiryWarningInterval
-    }
-
-    /// Produces a human-facing capacity warning rather than treating every
-    /// above-average burst as an emergency. Remaining quota is the primary
-    /// gate; projected runway only raises an alert once capacity is genuinely
-    /// low enough that the user may need to change behavior.
-    static func quotaConsumptionPace(
-        window: RateLimitWindow?,
-        now: Date = Date()
-    ) -> QuotaConsumptionPaceAssessment? {
-        guard let window,
-              let durationMinutes = window.windowDurationMinutes,
-              durationMinutes > 0,
-              let resetsAt = window.resetsAt else {
-            return nil
-        }
-
-        let duration = TimeInterval(durationMinutes) * 60
-        let lastResetAt = resetsAt.addingTimeInterval(-duration)
-        guard now >= lastResetAt, now < resetsAt else { return nil }
-
-        let elapsedPercent = now.timeIntervalSince(lastResetAt) / duration * 100
-        guard elapsedPercent > 0 else { return nil }
-        let usedPercent = min(100, max(0, window.usedPercent))
-        let remainingPercent = 100 - usedPercent
-        let relativeDifferencePercent = (
-            usedPercent / elapsedPercent - 1
-        ) * 100
-        let projectedUsedPercentAtReset = usedPercent / elapsedPercent * 100
-        let projectedRemainingPercentAtReset = max(
-            0,
-            100 - projectedUsedPercentAtReset
-        )
-        let remainingCyclePercent = 100 - elapsedPercent
-        let timeNeededPercentOfCycle = usedPercent > 0
-            ? remainingPercent * elapsedPercent / usedPercent
-            : .infinity
-        let runwayCoverageRatio = remainingCyclePercent > 0
-            ? timeNeededPercentOfCycle / remainingCyclePercent
-            : .infinity
-        let pace: QuotaConsumptionPace
-
-        // Do not call a fresh-cycle burst an emergency while most capacity is
-        // still available. Warning states require both low remaining quota and
-        // insufficient projected runway, with a safety margin to avoid flapping.
-        if remainingPercent <= 15, runwayCoverageRatio < 0.85 {
-            pace = .critical
-        } else if remainingPercent <= 25, runwayCoverageRatio < 0.5 {
-            pace = .critical
-        } else if remainingPercent <= 35, runwayCoverageRatio < 0.85 {
-            pace = .warning
-        } else if elapsedPercent >= 20,
-                  projectedRemainingPercentAtReset >= 20 {
-            pace = .slow
-        } else {
-            pace = .normal
-        }
-
-        return QuotaConsumptionPaceAssessment(
-            pace: pace,
-            usedPercent: usedPercent,
-            remainingPercent: remainingPercent,
-            elapsedPercent: elapsedPercent,
-            relativeDifferencePercent: relativeDifferencePercent,
-            projectedRemainingPercentAtReset: projectedRemainingPercentAtReset,
-            runwayCoverageRatio: runwayCoverageRatio,
-            lastResetAt: lastResetAt,
-            nextResetAt: resetsAt
-        )
     }
 
     static func quotaRemainingLevel(
@@ -364,29 +298,10 @@ struct RateLimitWindow: Equatable, Sendable {
     }
 }
 
-enum QuotaConsumptionPace: Equatable, Sendable {
-    case slow
-    case normal
-    case warning
-    case critical
-}
-
 enum QuotaRemainingLevel: Equatable, Sendable {
     case healthy
     case warning
     case critical
-}
-
-struct QuotaConsumptionPaceAssessment: Equatable, Sendable {
-    var pace: QuotaConsumptionPace
-    var usedPercent: Double
-    var remainingPercent: Double
-    var elapsedPercent: Double
-    var relativeDifferencePercent: Double
-    var projectedRemainingPercentAtReset: Double
-    var runwayCoverageRatio: Double
-    var lastResetAt: Date
-    var nextResetAt: Date
 }
 
 struct RateLimitBucket: Equatable, Sendable {

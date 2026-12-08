@@ -64,21 +64,25 @@ struct DashboardUsageBucket: Identifiable {
     let id: ID
     let codexTokens: Int64?
     let agyCounts: AgyTokenCounts?
+    var kimiTokens: Int64? = nil
 
     var totalTokens: Double {
-        Double(max(0, codexTokens ?? 0)) + Double(max(0, agyCounts?.totalTokens ?? 0))
+        Double(max(0, codexTokens ?? 0)) + Double(max(0, agyCounts?.totalTokens ?? 0)) + Double(max(0, kimiTokens ?? 0))
     }
 
-    static func daily(codex: [DailyUsageBucket], agy: [AgyUsageInterval<String>]) -> [Self] {
+    static func daily(codex: [DailyUsageBucket], agy: [AgyUsageInterval<String>], kimi: [DailyUsageBucket] = []) -> [Self] {
         let agyByDay = Dictionary(agy.map { ($0.start, $0.counts) }, uniquingKeysWith: { _, last in last })
+        let kimiByDay = Dictionary(kimi.map { ($0.startDate, $0.tokens) }, uniquingKeysWith: { _, last in last })
         return codex.map { day in
-            Self(id: .day(day.startDate), codexTokens: day.tokens, agyCounts: agyByDay[day.startDate])
+            Self(id: .day(day.startDate), codexTokens: day.tokens, agyCounts: agyByDay[day.startDate],
+                 kimiTokens: kimiByDay[day.startDate])
         }
     }
 
     static func hourly(
         codex: [HourlyUsageBucket],
         agy: [AgyUsageInterval<Date>],
+        kimi: [HourlyUsageBucket] = [],
         now: Date = .now,
         calendar: Calendar = CodexUsageTimeline.calendar()
     ) -> [Self] {
@@ -87,20 +91,41 @@ struct DashboardUsageBucket: Identifiable {
         )
         let codexByHour = Dictionary(codex.map { ($0.hourStart, $0.tokens) }, uniquingKeysWith: { _, last in last })
         let agyByHour = Dictionary(agy.map { ($0.start, $0.counts) }, uniquingKeysWith: { _, last in last })
+        let kimiByHour = Dictionary(kimi.map { ($0.hourStart, $0.tokens) }, uniquingKeysWith: { _, last in last })
         return hours.map { hour in
-            Self(id: .hour(hour), codexTokens: codexByHour[hour], agyCounts: agyByHour[hour])
+            Self(id: .hour(hour), codexTokens: codexByHour[hour], agyCounts: agyByHour[hour], kimiTokens: kimiByHour[hour])
         }
+    }
+}
+
+enum UsageChartBarStyle: Equatable {
+    case solid, outlined, tinted
+
+    static func byProvider(_ enabled: Set<IslandQuotaProvider>) -> [IslandQuotaProvider: Self] {
+        let providers = IslandQuotaProvider.allCases.filter { enabled.contains($0) }
+        let styles: [Self] = providers.count == 3 ? [.solid, .tinted, .outlined] : [.solid, .outlined]
+        return Dictionary(uniqueKeysWithValues: zip(providers, styles))
     }
 }
 
 enum DashboardConversation: Identifiable {
     case codex(ThreadSummary)
     case agy(id: String, details: AgySessionDetails?, running: AgyActivity.Session?)
+    case kimi(KimiSession)
 
     var id: String {
         switch self {
         case .codex(let thread): return "codex-\(thread.id)"
         case .agy(let id, _, _): return "agy-\(id)"
+        case .kimi(let session): return "kimi-\(session.id)"
+        }
+    }
+
+    private var provider: IslandQuotaProvider {
+        switch self {
+        case .codex: return .codex
+        case .agy: return .antigravity
+        case .kimi: return .kimi
         }
     }
 
@@ -113,6 +138,7 @@ enum DashboardConversation: Identifiable {
         switch self {
         case .codex(let thread): return thread.executionState == .running || thread.executionState == .waitingForInput
         case .agy(_, _, let running): return running != nil
+        case .kimi(let session): return session.state == .running || session.state == .waitingForInput
         }
     }
 
@@ -121,16 +147,20 @@ enum DashboardConversation: Identifiable {
         case .codex(let thread): return thread.updatedAt ?? .distantPast
         case .agy(_, let details, let running):
             return max(details?.updatedAt ?? .distantPast, running?.updatedAt ?? .distantPast)
+        case .kimi(let session): return session.updatedAt
         }
     }
 
     static func ordered(
-        codex: [ThreadSummary], agy: [String: AgySessionDetails], runningAgy: [AgyActivity.Session]
+        codex: [ThreadSummary], agy: [String: AgySessionDetails], runningAgy: [AgyActivity.Session],
+        kimi: [KimiSession] = [], enabledProviders: Set<IslandQuotaProvider> = Set(IslandQuotaProvider.allCases)
     ) -> [Self] {
         let active = Dictionary(runningAgy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let agyIDs = Set(agy.keys).union(active.keys).sorted()
-        let rows = codex.map(Self.codex) + agyIDs.map { Self.agy(id: $0, details: agy[$0], running: active[$0]) }
-        return rows.sorted { lhs, rhs in
+        let rows = codex.map(Self.codex)
+            + agyIDs.map { Self.agy(id: $0, details: agy[$0], running: active[$0]) }
+            + kimi.map(Self.kimi)
+        return rows.filter { enabledProviders.contains($0.provider) }.sorted { lhs, rhs in
             if lhs.isActive != rhs.isActive { return lhs.isActive }
             return lhs.updatedAt > rhs.updatedAt
         }

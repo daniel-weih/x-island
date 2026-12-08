@@ -7,6 +7,7 @@ enum CodexRolloutLineReader {
 
     enum RecordKind: Hashable {
         case sessionMeta, turnContext, threadSettings, tokenCount, interAgentCommunication, agyModelResponse, other
+        case kimiTurnPrompt, kimiProfileBinding
     }
 
     /// Usage counters and activity boundaries are committed only by a newline.
@@ -122,6 +123,8 @@ enum CodexRolloutLineReader {
             case "turn_context": return .turnContext
             case "inter_agent_communication_metadata": return .interAgentCommunication
             case "PLANNER_RESPONSE": return .agyModelResponse
+            case "turn.prompt": return .kimiTurnPrompt
+            case "profile.bind": return .kimiProfileBinding
             case "event_msg":
                 guard let payloadType else { return nil }
                 switch payloadType {

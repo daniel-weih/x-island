@@ -90,21 +90,24 @@ struct AgyTodayUsage: Sendable {
 }
 
 enum AgyUsageReader {
+    static func locateExecutable(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL? {
+        let launchEnvironment = CodexExecutableLocator.augmentedEnvironment(environment: environment)
+        let paths = [environment["PATH"], launchEnvironment["PATH"]].compactMap { $0 }.joined(separator: ":")
+        return paths.split(separator: ":").lazy
+            .filter { $0.hasPrefix("/") }
+            .map { URL(fileURLWithPath: String($0), isDirectory: true).appendingPathComponent("agy") }
+            .first(where: CodexExecutableLocator.isExecutableFile(at:))
+    }
+
     static func readSnapshot(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         timeout: TimeInterval = 12
     ) throws -> AgyAccountSnapshot {
         guard timeout.isFinite, timeout > 0 else { throw AgyQuotaError.unavailable }
         let launchEnvironment = CodexExecutableLocator.augmentedEnvironment(environment: environment)
-        let paths = [environment["PATH"], launchEnvironment["PATH"]].compactMap { $0 }.joined(separator: ":")
-        guard let executable = paths.split(separator: ":").lazy
-            .filter({ $0.hasPrefix("/") })
-            .map({ URL(fileURLWithPath: String($0), isDirectory: true).appendingPathComponent("agy") })
-            .first(where: {
-                var isDirectory: ObjCBool = false
-                return FileManager.default.fileExists(atPath: $0.path, isDirectory: &isDirectory)
-                    && !isDirectory.boolValue && FileManager.default.isExecutableFile(atPath: $0.path)
-            }) else { throw AgyQuotaError.executableNotFound }
+        guard let executable = locateExecutable(environment: environment) else { throw AgyQuotaError.executableNotFound }
 
         let help = try run(
             executable, arguments: ["--help"], environment: launchEnvironment,

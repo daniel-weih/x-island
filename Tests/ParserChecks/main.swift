@@ -12,7 +12,6 @@ struct ParserChecks {
         checkResetCreditExpiryWarning()
         checkCodexBucketPreference()
         checkTokenConsumptionPolicy()
-        checkQuotaConsumptionPace()
         checkQuotaRemainingLevels()
         checkPublishedRateCard()
         checkTokenUsageAcrossProviders()
@@ -644,15 +643,18 @@ struct ParserChecks {
                "a Codex tooltip can follow a row below a recent AGY session")
         expect(context.resolved(in: snapshot, dashboardThreads: [nil, thread]) == nil,
                "an AGY insertion dismisses a Codex tooltip from its old row")
-        let agyContext = IslandPopoverContent.agyContext(sessionID: "gemini-session", rank: 1, usage: nil)
+        let agyContext = IslandPopoverContent.sessionContext(id: "agy-example", rank: 1, usage: nil, showsLastCall: true)
         let agyUsage = ThreadContextUsage(used: 495_000, capacity: 512_000)
         expect(agyContext.resolved(in: snapshot) { rank in
-            rank == 1 ? ("gemini-session", agyUsage) : nil
-        } == .agyContext(sessionID: "gemini-session", rank: 1, usage: agyUsage),
+            rank == 1 ? ("agy-example", agyUsage) : nil
+        } == .sessionContext(id: "agy-example", rank: 1, usage: agyUsage, showsLastCall: true),
                "an AGY context popover reads the latest usage from the hovered session")
         expect(agyContext.resolved(in: snapshot) { rank in
             rank == 1 ? ("a-different-session", agyUsage) : nil
         } == nil, "moving an AGY session dismisses the popover anchored to its old row")
+        let kimiContext = IslandPopoverContent.sessionContext(id: "kimi-example", rank: 1, usage: nil, showsLastCall: false)
+        expect(kimiContext.resolved(in: snapshot) { _ in ("agy-example", agyUsage) } == nil,
+               "moving a Kimi session dismisses its context popover even when another provider occupies its row")
         snapshot.recentThreads[0].tokenUsage = nil
         expect(token.resolved(in: snapshot) == nil,
                "lost usage dismisses a token tooltip instead of retaining stale counters")
@@ -1511,101 +1513,6 @@ struct ParserChecks {
                 current: 101
             ),
             "surpassing the high-water mark animates"
-        )
-    }
-
-    private static func checkQuotaConsumptionPace() {
-        let lastReset = Date(timeIntervalSince1970: 2_000_000_000)
-        let nextReset = lastReset.addingTimeInterval(100 * 60)
-        let halfway = lastReset.addingTimeInterval(50 * 60)
-
-        func assessment(usedPercent: Double) -> QuotaConsumptionPaceAssessment? {
-            CodexDisplayPolicy.quotaConsumptionPace(
-                window: RateLimitWindow(
-                    usedPercent: usedPercent,
-                    windowDurationMinutes: 100,
-                    resetsAt: nextReset
-                ),
-                now: halfway
-            )
-        }
-
-        expect(
-            assessment(usedPercent: 40)?.pace == .slow,
-            "pace is slow only when the projected unused capacity is meaningful"
-        )
-        expect(
-            assessment(usedPercent: 50)?.pace == .normal,
-            "quota use close to the elapsed cycle is normal"
-        )
-        expect(
-            assessment(usedPercent: 57.5)?.pace == .normal,
-            "ample remaining capacity does not warn for a modestly fast pace"
-        )
-        expect(
-            assessment(usedPercent: 70)?.pace == .warning,
-            "low remaining capacity with insufficient runway warns"
-        )
-        expect(
-            assessment(usedPercent: 85)?.pace == .critical,
-            "very low remaining capacity with insufficient runway is critical"
-        )
-        expect(
-            assessment(usedPercent: 57.5)?.elapsedPercent == 50,
-            "pace assessment derives the last reset from duration and next reset"
-        )
-        expect(
-            abs(
-                (assessment(usedPercent: 57.5)?.relativeDifferencePercent ?? 0)
-                    - 15
-            ) < 0.000_001,
-            "pace assessment reports the difference relative to expected use"
-        )
-        let shortlyAfterReset = lastReset.addingTimeInterval(1 * 60)
-        expect(
-            CodexDisplayPolicy.quotaConsumptionPace(
-                window: RateLimitWindow(
-                    usedPercent: 6,
-                    windowDurationMinutes: 100,
-                    resetsAt: nextReset
-                ),
-                now: shortlyAfterReset
-            )?.pace == .normal,
-            "a fresh-cycle burst stays normal while 94 percent remains"
-        )
-        let nearReset = lastReset.addingTimeInterval(95 * 60)
-        expect(
-            CodexDisplayPolicy.quotaConsumptionPace(
-                window: RateLimitWindow(
-                    usedPercent: 90,
-                    windowDurationMinutes: 100,
-                    resetsAt: nextReset
-                ),
-                now: nearReset
-            )?.pace == .normal,
-            "low capacity is not urgent when projected runway reaches reset"
-        )
-        expect(
-            CodexDisplayPolicy.quotaConsumptionPace(
-                window: RateLimitWindow(
-                    usedPercent: 50,
-                    windowDurationMinutes: nil,
-                    resetsAt: nextReset
-                ),
-                now: halfway
-            ) == nil,
-            "pace hint stays hidden when the reset window duration is unavailable"
-        )
-        expect(
-            CodexDisplayPolicy.quotaConsumptionPace(
-                window: RateLimitWindow(
-                    usedPercent: 50,
-                    windowDurationMinutes: 100,
-                    resetsAt: nextReset
-                ),
-                now: nextReset
-            ) == nil,
-            "stale quota windows do not show a pace hint"
         )
     }
 

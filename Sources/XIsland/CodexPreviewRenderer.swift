@@ -193,6 +193,24 @@ enum CodexPreviewRenderer {
                                            updatedAt: Date().addingTimeInterval(-60),
                                            contextWindow: .init(used: 495_000, capacity: 512_000))]
         )
+        let kimiSession = KimiSession(
+            id: "preview-kimi", title: "检查构建流程", model: "kimi-code/k3.1-pro", updatedAt: .now,
+            reasoningEffort: "high", contextWindow: .init(used: 325_000, capacity: 1_048_576),
+            tokenUsage: .init(inputOther: 130_000, output: 15_000, inputCacheRead: 2_600_000, inputCacheCreation: 30_000)
+        )
+        var finishedKimi = kimiSession
+        finishedKimi.state = .idle
+        let englishFinishedKimi = KimiSession(
+            id: finishedKimi.id, title: "Verify build pipeline", model: finishedKimi.model,
+            updatedAt: finishedKimi.updatedAt, state: .idle, reasoningEffort: finishedKimi.reasoningEffort,
+            contextWindow: finishedKimi.contextWindow, tokenUsage: finishedKimi.tokenUsage
+        )
+        let kimiDays = agyDays.map { DailyUsageBucket(startDate: $0.start, tokens: $0.counts.totalTokens / 3) }
+        let kimiUsage = KimiLocalUsage(
+            todayTokens: kimiDays.last?.tokens,
+            daily: kimiDays,
+            hourly: snapshot.hourlyThreadTokens.map { .init(hourStart: $0.hourStart, tokens: $0.tokens / 5) }
+        )
 
         let compactURL = directory.appendingPathComponent("x-island-compact.png")
         let compactConsumingURL = directory.appendingPathComponent(
@@ -371,6 +389,8 @@ enum CodexPreviewRenderer {
             expanded: true,
             previewAgyLocalUsage: agyLocalUsage,
             previewAgySessions: [agySession],
+            previewKimiSessions: [finishedKimi],
+            previewKimiLocalUsage: kimiUsage,
             size: expandedSize,
             to: expandedURL
         )
@@ -380,6 +400,7 @@ enum CodexPreviewRenderer {
             expanded: true,
             initialTokenChartRange: .hours48,
             previewAgyLocalUsage: agyLocalUsage,
+            previewKimiLocalUsage: kimiUsage,
             size: expandedSize,
             to: expandedHourlyURL
         )
@@ -416,6 +437,8 @@ enum CodexPreviewRenderer {
             previewLanguagePreference: .english,
             previewAgyLocalUsage: agyLocalUsage,
             previewAgySessions: [agySession],
+            previewKimiSessions: [englishFinishedKimi],
+            previewKimiLocalUsage: kimiUsage,
             size: expandedSize,
             to: expandedEnglishURL
         )
@@ -581,12 +604,20 @@ enum CodexPreviewRenderer {
             initialHoveredContextThreadID: String? = nil,
             initialResetSummaryHover: Bool = false,
             initialIslandSettingsPresented: Bool = false,
+            previewQuotaPickerPresentation: Bool? = nil,
             previewLanguagePreference: IslandLanguagePreference? = nil,
             previewColorTheme: IslandColorTheme = .ocean,
             activityChartExpanded: Bool = true,
             initialTokenChartRange: TokenChartRange = .days30,
             previewAgyLocalUsage: AgyLocalUsage? = nil,
-            previewAgySessions: [AgyActivity.Session] = []
+            previewAgySessions: [AgyActivity.Session] = [],
+            previewKimiQuota: KimiQuotaState? = nil,
+            previewKimiSessions: [KimiSession] = [],
+            previewKimiLocalUsage: KimiLocalUsage = .init(),
+            disabledProviders: Set<IslandQuotaProvider> = [],
+            hiddenQuotaProviders: Set<IslandQuotaProvider> = [],
+            compactQuotaSelection: Set<IslandQuotaProvider>? = nil,
+            installedQuotaProviders: Set<IslandQuotaProvider> = Set(IslandQuotaProvider.allCases)
         ) throws {
             let url = directory.appendingPathComponent(fileName)
             let defaultHeight = expanded
@@ -608,12 +639,20 @@ enum CodexPreviewRenderer {
                 initialHoveredContextThreadID: initialHoveredContextThreadID,
                 initialResetSummaryHover: initialResetSummaryHover,
                 initialIslandSettingsPresented: initialIslandSettingsPresented,
+                previewQuotaPickerPresentation: previewQuotaPickerPresentation,
                 initialTokenChartRange: initialTokenChartRange,
                 previewLanguagePreference: previewLanguagePreference,
                 previewColorTheme: previewColorTheme,
                 activityChartExpanded: activityChartExpanded,
                 previewAgyLocalUsage: previewAgyLocalUsage,
                 previewAgySessions: previewAgySessions,
+                previewKimiQuota: previewKimiQuota,
+                previewKimiSessions: previewKimiSessions,
+                previewKimiLocalUsage: previewKimiLocalUsage,
+                disabledProviders: disabledProviders,
+                hiddenQuotaProviders: hiddenQuotaProviders,
+                compactQuotaSelection: compactQuotaSelection,
+                installedQuotaProviders: installedQuotaProviders,
                 size: CGSize(width: width, height: height ?? defaultHeight),
                 scale: scale,
                 to: url
@@ -645,7 +684,81 @@ enum CodexPreviewRenderer {
             snapshot: snapshot,
             geometry: noNotchGeometry,
             expanded: false,
-            width: IslandLayout.compactFallbackWidth
+            width: IslandLayout.compactWidthWithoutNotch()
+        )
+        try renderMatrixPreview(
+            named: "matrix-settings-quota-entry.png", snapshot: snapshot,
+            initialIslandSettingsPresented: true, previewLanguagePreference: .chinese,
+            previewColorTheme: .meituan, hiddenQuotaProviders: [.antigravity]
+        )
+        try renderMatrixPreview(
+            named: "matrix-settings-quota-picker.png", snapshot: snapshot,
+            initialIslandSettingsPresented: true, previewQuotaPickerPresentation: true,
+            previewLanguagePreference: .chinese, previewColorTheme: .meituan,
+            compactQuotaSelection: [.codex, .kimi], installedQuotaProviders: [.codex, .antigravity]
+        )
+        try renderMatrixPreview(
+            named: "matrix-settings-quota-picker-narrow.png", snapshot: snapshot, width: 380,
+            initialIslandSettingsPresented: true, previewQuotaPickerPresentation: true,
+            previewLanguagePreference: .english, hiddenQuotaProviders: [.kimi],
+            compactQuotaSelection: [.kimi], installedQuotaProviders: [.codex, .kimi]
+        )
+        try renderMatrixPreview(
+            named: "matrix-compact-selected-quota.png", snapshot: snapshot, expanded: false,
+            width: IslandLayout.compactWidth(forNotchWidth: geometry.notchWidth, quotaCount: 1),
+            compactQuotaSelection: [.kimi]
+        )
+        try renderMatrixPreview(
+            named: "matrix-dashboard-quotas-hidden.png", snapshot: snapshot,
+            previewLanguagePreference: .chinese, previewAgyLocalUsage: agyLocalUsage,
+            previewAgySessions: [agySession], hiddenQuotaProviders: Set(IslandQuotaProvider.allCases)
+        )
+        try renderMatrixPreview(
+            named: "matrix-dashboard-mixed-sessions.png", snapshot: snapshotWithThreadCount(1),
+            previewLanguagePreference: .chinese, activityChartExpanded: false,
+            previewAgyLocalUsage: agyLocalUsage, previewKimiSessions: [kimiSession], previewKimiLocalUsage: kimiUsage
+        )
+        try renderMatrixPreview(
+            named: "matrix-dashboard-kimi-context.png", snapshot: snapshotWithThreadCount(1),
+            initialHoveredContextThreadID: "kimi-\(kimiSession.id)", previewLanguagePreference: .chinese,
+            activityChartExpanded: false, previewAgyLocalUsage: agyLocalUsage, previewKimiSessions: [kimiSession],
+            previewKimiLocalUsage: kimiUsage
+        )
+        for range in [TokenChartRange.days30, .hours48] {
+            try renderMatrixPreview(
+                named: range == .days30 ? "matrix-kimi-completed-daily.png" : "matrix-kimi-completed-hourly.png",
+                snapshot: snapshotWithThreadCount(1), previewLanguagePreference: .chinese, previewColorTheme: .meituan,
+                initialTokenChartRange: range, previewAgyLocalUsage: agyLocalUsage, previewKimiSessions: [finishedKimi],
+                previewKimiLocalUsage: kimiUsage
+            )
+        }
+        try renderMatrixPreview(
+            named: "matrix-usage-chart-one-cli.png", snapshot: snapshotWithThreadCount(1),
+            previewLanguagePreference: .chinese, previewColorTheme: .meituan, previewAgyLocalUsage: agyLocalUsage,
+            previewKimiSessions: [finishedKimi], previewKimiLocalUsage: kimiUsage, disabledProviders: [.codex, .antigravity]
+        )
+        try renderMatrixPreview(
+            named: "matrix-usage-chart-two-clis.png", snapshot: snapshotWithThreadCount(1),
+            previewLanguagePreference: .chinese, previewColorTheme: .meituan, previewAgyLocalUsage: agyLocalUsage,
+            previewKimiSessions: [finishedKimi], previewKimiLocalUsage: kimiUsage, disabledProviders: [.codex]
+        )
+        for kimiEnabled in [true, false] {
+            let state = kimiEnabled ? "enabled" : "disabled"
+            try renderMatrixPreview(
+                named: "matrix-dashboard-kimi-session-\(state).png", snapshot: snapshotWithThreadCount(0),
+                previewLanguagePreference: .chinese, previewKimiSessions: [kimiSession],
+                disabledProviders: kimiEnabled ? [] : [.kimi],
+                hiddenQuotaProviders: Set(IslandQuotaProvider.allCases)
+            )
+        }
+        let monthlyQuota = KimiQuotaState(windows: previewKimiQuota.windows + [
+            KimiQuotaWindow(id: .monthTotal, remainingFraction: 0.73, resetsAt: Date().addingTimeInterval(20 * 86_400)),
+            KimiQuotaWindow(id: .monthCode, remainingFraction: 0.52, resetsAt: Date().addingTimeInterval(20 * 86_400))
+        ], plan: previewKimiQuota.plan)
+        try renderMatrixPreview(
+            named: "matrix-dashboard-kimi-four-windows.png", snapshot: snapshot, width: 380,
+            previewLanguagePreference: .english, previewKimiQuota: monthlyQuota,
+            hiddenQuotaProviders: [.antigravity]
         )
 
         for threadCount in [0, 1, 4, 5] {
@@ -1059,6 +1172,7 @@ enum CodexPreviewRenderer {
         initialResetSummaryHover: Bool = false,
         initialIslandSettingsPresented: Bool = false,
         previewDisplayPickerPresentation: Bool? = nil,
+        previewQuotaPickerPresentation: Bool? = nil,
         initialHoveredHeaderAction: IslandHeaderAction? = nil,
         initialTokenConsumptionPhase: Double? = nil,
         initialTokenChartRange: TokenChartRange = .days30,
@@ -1070,6 +1184,13 @@ enum CodexPreviewRenderer {
         activityChartExpanded: Bool = true,
         previewAgyLocalUsage: AgyLocalUsage? = nil,
         previewAgySessions: [AgyActivity.Session] = [],
+        previewKimiQuota: KimiQuotaState? = nil,
+        previewKimiSessions: [KimiSession] = [],
+        previewKimiLocalUsage: KimiLocalUsage = .init(),
+        disabledProviders: Set<IslandQuotaProvider> = [],
+        hiddenQuotaProviders: Set<IslandQuotaProvider> = [],
+        compactQuotaSelection: Set<IslandQuotaProvider>? = nil,
+        installedQuotaProviders: Set<IslandQuotaProvider> = Set(IslandQuotaProvider.allCases),
         size: CGSize,
         scale: CGFloat = 2,
         to url: URL
@@ -1096,12 +1217,17 @@ enum CodexPreviewRenderer {
         let viewModel = CodexStatusViewModel(initialSnapshot: snapshot)
         viewModel.isExpanded = expanded
         let page = initialPage ?? (initialIslandSettingsPresented ? .islandSettings : .dashboard)
+        let navigation = IslandNavigation(
+            page: page, activityChartExpanded: activityChartExpanded, hiddenQuotaProviders: hiddenQuotaProviders,
+            compactQuotaSelection: compactQuotaSelection, installedQuotaProviders: installedQuotaProviders, defaults: nil
+        )
+        for provider in disabledProviders { navigation.setProviderEnabled(false, for: provider) }
         let renderedSize: CGSize
         if expanded {
             renderedSize = CGSize(
                 width: size.width,
                 height: IslandLayout.expandedBodyHeight(
-                    for: page, isActivityChartExpanded: activityChartExpanded
+                    for: page, isActivityChartExpanded: activityChartExpanded, quotaCount: navigation.quotaProviders.count
                 )
                     + IslandLayout.expandedHeaderHeight(forTopRegionHeight: displayGeometry.topRegionHeight)
             )
@@ -1130,20 +1256,24 @@ enum CodexPreviewRenderer {
             displayGeometry: displayGeometry,
             displaySelection: displaySelection,
             configurationService: configurationService,
-            navigation: IslandNavigation(page: page, activityChartExpanded: activityChartExpanded, defaults: nil),
+            navigation: navigation,
             initialHoveredTokenThreadID: initialHoveredTokenThreadID,
             initialHoveredContextThreadID: initialHoveredContextThreadID,
             initialResetSummaryHover: initialResetSummaryHover,
             initialIslandSettingsPresented: initialIslandSettingsPresented,
             previewDisplayPickerPresentation: previewDisplayPickerPresentation,
+            previewQuotaPickerPresentation: previewQuotaPickerPresentation,
             initialHoveredHeaderAction: initialHoveredHeaderAction,
             initialTokenConsumptionPhase: initialTokenConsumptionPhase,
             initialTokenChartRange: initialTokenChartRange,
             previewLanguagePreference: previewLanguagePreference,
             previewColorTheme: previewColorTheme,
             previewAgyUsage: previewAgyUsage,
+            previewKimiQuota: previewKimiQuota ?? Self.previewKimiQuota,
             previewAgyLocalUsage: previewAgyLocalUsage,
             previewAgySessions: previewAgySessions,
+            previewKimiSessions: previewKimiSessions,
+            previewKimiLocalUsage: previewKimiLocalUsage,
             launchAtLoginBackend: LaunchAtLoginBackend(
                 readStatus: { previewSettingsEnabled == true ? .enabled : .notRegistered },
                 register: {},
@@ -1191,6 +1321,11 @@ enum CodexPreviewRenderer {
         return AgyUsageState(groups: try? decoder.decode([AgyQuotaGroup].self, from: Data(json.utf8)),
                              account: AgyAccount(email: "Daniel@example.test", plan: "Google AI Pro"))
     }()
+
+    private static let previewKimiQuota = KimiQuotaState(windows: [
+        KimiQuotaWindow(id: .limit5h, remainingFraction: 0.64, resetsAt: Date().addingTimeInterval(2 * 3600)),
+        KimiQuotaWindow(id: .limit7d, remainingFraction: 0.42, resetsAt: Date().addingTimeInterval(5 * 86_400))
+    ], plan: "Moderato")
 
     /// AppKit-backed scroll views and editable controls are omitted by
     /// ImageRenderer. Host the actual view hierarchy for these page previews.

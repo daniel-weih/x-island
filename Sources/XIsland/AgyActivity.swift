@@ -1,11 +1,13 @@
 import CryptoKit
 import Darwin
 import Foundation
+import notify
 
 enum AgyActivity {
     private static let pluginName = "x-island-activity"
     private static let previousPluginName = "\(PreviousIslandIdentity.slug)-activity"
     static let installedExecutablePath = "/Applications/x-island.app/Contents/MacOS/x-island"
+    static let completionNotificationName = "com.xisland.app.agyTurnCompleted"
     static let directory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Caches/x-island/agy-activity", isDirectory: true)
 
@@ -100,6 +102,8 @@ enum AgyActivity {
         let hookEventName: Kind
         let conversationId: UUID
         let modelName: String?
+        let terminationReason: String?
+        let fullyIdle: Bool?
     }
 
     static func recordHook() {
@@ -107,8 +111,13 @@ enum AgyActivity {
         defer { print("{}") }
         guard let process = agyAncestor(),
               let data = try? FileHandle.standardInput.readToEnd(),
-              let event = try? JSONDecoder().decode(HookEvent.self, from: data) else { return }
+              recordHook(data, process: process, in: directory) else { return }
+        // Darwin notify_post delivers synchronously to notifyd before this short-lived hook exits.
+        _ = notify_post(completionNotificationName)
+    }
 
+    static func recordHook(_ data: Data, process: proc_bsdinfo, in directory: URL) -> Bool {
+        guard let event = try? JSONDecoder().decode(HookEvent.self, from: data) else { return false }
         let conversation = sessionID(for: event.conversationId)
         let marker = directory.appendingPathComponent("\(processStamp(process)).\(conversation).active")
         switch event.hookEventName {
@@ -123,8 +132,12 @@ enum AgyActivity {
             } catch {
                 // Activity reporting is optional for AGY to complete its turn.
             }
+            return false
         case .stop:
-            _ = unlink(marker.path)
+            let completed = event.terminationReason == "NO_TOOL_CALL"
+            if completed, event.fullyIdle == false { return false }
+            // The matching start marker lets one Stop claim the completion.
+            return unlink(marker.path) == 0 && completed && event.fullyIdle == true
         }
     }
 

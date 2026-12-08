@@ -105,6 +105,18 @@ final class IslandPanelController: NSObject {
             }
             .store(in: &subscriptions)
 
+        navigation.$hiddenQuotaProviders
+            .combineLatest(navigation.$compactQuotaSelection)
+            .combineLatest(navigation.$cliSelection, navigation.$installedQuotaProviders)
+            .dropFirst()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.viewModel.isExpanded || self.navigation.page == .dashboard else { return }
+                    self.reposition(animated: false)
+                }
+            }
+            .store(in: &subscriptions)
+
         for name in [NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification] {
             menuObservers.append(NotificationCenter.default.addObserver(
                 forName: name, object: nil, queue: .main
@@ -433,7 +445,8 @@ final class IslandPanelController: NSObject {
             return NSSize(
                 width: min(IslandLayout.expandedWidth, screen.visibleFrame.width - 24),
                 height: IslandLayout.expandedBodyHeight(
-                    for: navigation.page, isActivityChartExpanded: navigation.isActivityChartExpanded
+                    for: navigation.page, isActivityChartExpanded: navigation.isActivityChartExpanded,
+                    quotaCount: navigation.quotaProviders.count
                 )
                     + IslandLayout.expandedHeaderHeight(
                         forTopRegionHeight: topRegionHeight
@@ -441,12 +454,13 @@ final class IslandPanelController: NSObject {
             )
         }
 
+        let quotaCount = navigation.compactQuotaProviders.count
         guard let notch = notchGeometry(on: screen) else {
-            return NSSize(width: compactSize.width, height: topRegionHeight)
+            return NSSize(width: IslandLayout.compactWidthWithoutNotch(quotaCount: quotaCount), height: topRegionHeight)
         }
         return NSSize(
             width: min(
-                IslandLayout.compactWidth(forNotchWidth: notch.width),
+                IslandLayout.compactWidth(forNotchWidth: notch.width, quotaCount: quotaCount),
                 screen.visibleFrame.width - 24
             ),
             height: IslandLayout.compactHeight(

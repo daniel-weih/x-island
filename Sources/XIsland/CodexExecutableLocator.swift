@@ -22,7 +22,7 @@ enum CodexExecutableLocator {
             "\(home)/.bun/bin/codex"
         ]
 
-        for candidate in candidates.compactMap({ $0 }) where FileManager.default.isExecutableFile(atPath: candidate) {
+        for candidate in candidates.compactMap({ $0 }) where isExecutableFile(at: URL(fileURLWithPath: candidate)) {
             let executableURL = URL(fileURLWithPath: candidate)
             var launchEnvironment = augmentedEnvironment(environment: environment)
             if needsInterpreterPath(executableURL, environment: launchEnvironment),
@@ -33,6 +33,51 @@ enum CodexExecutableLocator {
         }
 
         return locateWithLoginShell(environment: environment, timeout: loginShellTimeout)
+    }
+
+    static func isExecutableFile(at url: URL) -> Bool {
+        let resolved = url.resolvingSymlinksInPath()
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory)
+            && !isDirectory.boolValue
+            && FileManager.default.isExecutableFile(atPath: resolved.path)
+    }
+
+    static func locateWithoutLoginShell(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL? {
+        if let explicit = environment["CODEX_CLI_PATH"], !explicit.isEmpty {
+            let url = URL(fileURLWithPath: explicit)
+            if isExecutableFile(at: url) { return url }
+        }
+        let searchEnvironment = augmentedEnvironment(environment: environment)
+        let paths = [environment["PATH"], searchEnvironment["PATH"]].compactMap { $0 }.joined(separator: ":")
+        return paths.split(separator: ":").lazy
+            .filter { $0.hasPrefix("/") }
+            .map { URL(fileURLWithPath: String($0), isDirectory: true).appendingPathComponent("codex") }
+            .first(where: isExecutableFile(at:))
+    }
+
+    static func resolveLoginShellPATH(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        timeout: TimeInterval = 3
+    ) -> String? {
+        readLoginShell(environment: environment, timeout: timeout, locateCLI: false)?.path
+    }
+
+    static func mergingPATH(
+        _ extraPATH: String?,
+        into environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        guard let extraPATH, !extraPATH.isEmpty else { return environment }
+        var merged = environment
+        let parts = [environment["PATH"], extraPATH]
+            .compactMap { $0 }
+            .flatMap { $0.split(separator: ":").map(String.init) }
+            .filter { !$0.isEmpty }
+        var seen = Set<String>()
+        merged["PATH"] = parts.filter { seen.insert($0).inserted }.joined(separator: ":")
+        return merged
     }
 
     static func augmentedEnvironment(
@@ -81,7 +126,7 @@ enum CodexExecutableLocator {
     ) -> LaunchConfiguration? {
         guard let shell = readLoginShell(environment: environment, timeout: timeout, locateCLI: true),
               shell.executable.hasPrefix("/"),
-              FileManager.default.isExecutableFile(atPath: shell.executable) else { return nil }
+              isExecutableFile(at: URL(fileURLWithPath: shell.executable)) else { return nil }
         var launchEnvironment = environment
         launchEnvironment["PATH"] = shell.path
         return LaunchConfiguration(executableURL: URL(fileURLWithPath: shell.executable), environment: launchEnvironment)

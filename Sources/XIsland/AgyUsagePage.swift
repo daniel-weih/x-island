@@ -22,6 +22,14 @@ final class AgyUsageMonitor: ObservableObject {
     private var lastQuotaAttempt: Date?
     private var pendingRefresh: Task<Void, Never>?
 
+    func clearActivity() {
+        if !runningSessions.isEmpty { runningSessions = [] }
+    }
+
+    func clearLocalUsage() {
+        if localUsage != AgyLocalUsage() { localUsage = AgyLocalUsage() }
+    }
+
     func pollActivity() async {
         while !Task.isCancelled {
             let running = await Task.detached(priority: .utility) { AgyActivity.activeSessions() }.value
@@ -42,14 +50,14 @@ final class AgyUsageMonitor: ObservableObject {
         }
     }
 
-    func poll() async {
+    func poll(environment: @escaping () -> [String: String] = { ProcessInfo.processInfo.environment }) async {
         while !Task.isCancelled {
-            await refresh()
+            await refresh(environment: environment())
             try? await Task.sleep(for: .seconds(300))
         }
     }
 
-    func refresh() async {
+    func refresh(environment: [String: String] = ProcessInfo.processInfo.environment) async {
         // Hovering in and out must not cancel or relaunch a slow account lookup.
         while let pendingRefresh { await pendingRefresh.value }
         guard !Task.isCancelled else { return }
@@ -57,7 +65,7 @@ final class AgyUsageMonitor: ObservableObject {
         state.isRefreshingQuota = true
         let request = Task {
             let result = await Task.detached(priority: .utility) {
-                Result { try AgyUsageReader.readSnapshot() }
+                Result { try AgyUsageReader.readSnapshot(environment: environment) }
             }.value
             lastQuotaAttempt = Date()
             switch result {

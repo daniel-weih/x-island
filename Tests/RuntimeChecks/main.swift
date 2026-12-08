@@ -46,9 +46,18 @@ struct RuntimeChecks {
             try checkAgyUsage(directory)
             try await checkAgyUsageHistory(directory)
             checkAgyModelDisplay()
+            checkKimiModelDisplay()
             checkMixedConversationOrder()
             checkCombinedActivityTimeline()
+            checkUsageChartStyles()
             checkActivityChartPreference()
+            checkCLISelectionLimit()
+            checkQuotaVisibilityPreference()
+            try await checkKimiSessionActivity(directory)
+            try checkKimiQuotaWindows()
+            try await checkKimiQuotaEarlyExit(directory)
+            checkKimiSubscriptionPlan()
+            try checkExecutableSymlinkHandling(directory)
         } catch {
             expect(false, "unexpected error: \(error)")
         }
@@ -80,6 +89,17 @@ struct RuntimeChecks {
                "leave other model identifiers intact")
     }
 
+    private static func checkKimiModelDisplay() {
+        func label(_ model: String?) -> String? {
+            KimiSession(id: "example", title: nil, model: model, updatedAt: .distantPast).shortModelName
+        }
+        expect(label("kimi-k3.1-pro") == "k3.1-pro", "fit the Kimi version and tier into the dashboard model slot")
+        expect(label("kimi-code/k3.1-pro") == "k3.1-pro", "shorten the model identifier reported by Kimi Code")
+        expect(label("moonshot/Kimi-k3.1-pro") == "k3.1-pro", "shorten a namespaced Kimi identifier")
+        expect(label("custom/example-model") == "custom/example-model", "preserve custom provider aliases")
+        expect(label(nil) == nil && label("  ") == nil, "hide an unavailable model")
+    }
+
     private static func checkMixedConversationOrder() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         func thread(_ id: String, age: TimeInterval, state: ThreadExecutionState) -> ThreadSummary {
@@ -94,12 +114,39 @@ struct RuntimeChecks {
                                                  updatedAt: now.addingTimeInterval(-30))]
         let running = AgyActivity.Session(id: "working", conversationID: nil, model: nil,
                                           updatedAt: now.addingTimeInterval(-20))
-        let ordered = DashboardConversation.ordered(codex: codex, agy: agy, runningAgy: [running])
-        expect(ordered.map(\.id) == ["codex-new", "agy-working", "agy-finished", "codex-older", "codex-older-2"],
-               "rank active sessions and completed sessions by recency across both providers")
+        let kimi = KimiSession(id: "working", title: "Kimi test", model: nil, updatedAt: now.addingTimeInterval(-10))
+        let ordered = DashboardConversation.ordered(codex: codex, agy: agy, runningAgy: [running], kimi: [kimi])
+        expect(ordered.map(\.id) == ["codex-new", "kimi-working", "agy-working", "agy-finished", "codex-older", "codex-older-2"],
+               "rank active sessions and completed sessions by recency across the three providers")
+        let navigation = IslandNavigation(defaults: nil)
+        for provider in IslandQuotaProvider.allCases {
+            navigation.setQuotaVisibility(false, for: provider)
+            navigation.setCompactQuotaVisibility(false, for: provider)
+        }
+        let quotasHidden = DashboardConversation.ordered(
+            codex: codex, agy: agy, runningAgy: [running], kimi: [kimi],
+            enabledProviders: Set(navigation.enabledProviders)
+        )
+        expect(quotasHidden.map(\.id) == ordered.map(\.id), "quota placement switches do not hide sessions")
+        for provider in IslandQuotaProvider.allCases {
+            navigation.setProviderEnabled(false, for: provider)
+            let visible = DashboardConversation.ordered(
+                codex: codex, agy: agy, runningAgy: [running], kimi: [kimi],
+                enabledProviders: Set(navigation.enabledProviders)
+            )
+            let prefix = provider == .antigravity ? "agy" : provider.rawValue
+            expect(visible.map(\.id) == ordered.map(\.id).filter { !$0.hasPrefix("\(prefix)-") },
+                   "the CLI switch hides only the matching provider's sessions")
+            navigation.setProviderEnabled(true, for: provider)
+        }
         let finishedOnly = DashboardConversation.ordered(codex: codex, agy: agy, runningAgy: [])
         expect(finishedOnly.prefix(3).map(\.id) == ["codex-new", "agy-finished", "codex-older"],
                "starting Codex work leaves the latest completed AGY session in the mixed list")
+        var finishedKimi = kimi
+        finishedKimi.state = .idle
+        let mixedFinished = DashboardConversation.ordered(codex: codex, agy: agy, runningAgy: [running], kimi: [finishedKimi])
+        expect(mixedFinished.map(\.id).prefix(3) == ["codex-new", "agy-working", "kimi-working"],
+               "a completed Kimi session is retained among recent rows below active work")
     }
 
     private static func checkAgyActivity(_ directory: URL) throws {
@@ -112,23 +159,45 @@ struct RuntimeChecks {
             expect(false, "read test process identity")
             return
         }
-        let stamp = "\(process.pbi_pid).\(process.pbi_start_tvsec).\(process.pbi_start_tvusec)"
         let staleStamp = "\(process.pbi_pid).\(process.pbi_start_tvsec + 1).\(process.pbi_start_tvusec)"
-        let first = activity.appendingPathComponent("\(stamp).\(String(repeating: "a", count: 64)).active")
-        let second = activity.appendingPathComponent("\(stamp).\(String(repeating: "b", count: 64)).active")
         let stale = activity.appendingPathComponent("\(staleStamp).\(String(repeating: "c", count: 64)).active")
+        let first = UUID()
+        let second = UUID()
+
+        func record(_ event: String, conversation: UUID, reason: String? = nil, fullyIdle: Bool? = nil) throws -> Bool {
+            var payload: [String: Any] = ["hookEventName": event, "conversationId": conversation.uuidString]
+            payload["terminationReason"] = reason
+            payload["fullyIdle"] = fullyIdle
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            return AgyActivity.recordHook(data, process: process, in: activity)
+        }
 
         try Data().write(to: stale)
         expect(!AgyActivity.isRunning(in: activity), "an activity marker from a reused PID does not start the pulse")
         expect(!FileManager.default.fileExists(atPath: stale.path), "stale activity markers are removed")
 
-        try Data().write(to: first)
-        try Data().write(to: second)
+        let firstStarted = try record("PreInvocation", conversation: first)
+        let secondStarted = try record("PreInvocation", conversation: second)
+        expect(!firstStarted && !secondStarted, "starting a turn does not send a completion")
         expect(AgyActivity.isRunning(in: activity), "AGY activity starts the pulse")
-        try FileManager.default.removeItem(at: first)
+
+        let pending = try record("Stop", conversation: first, reason: "NO_TOOL_CALL", fullyIdle: false)
+        expect(!pending && AgyActivity.activeSessions(in: activity).count == 2,
+               "a turn with background work stays active and silent")
+        let completed = try record("Stop", conversation: first, reason: "NO_TOOL_CALL", fullyIdle: true)
+        expect(completed, "a fully idle, successful turn sends a completion")
         expect(AgyActivity.isRunning(in: activity), "one completed turn leaves a second active turn running")
-        try FileManager.default.removeItem(at: second)
-        expect(!AgyActivity.isRunning(in: activity), "the pulse stops after the last turn completes")
+        let repeated = try record("Stop", conversation: first, reason: "NO_TOOL_CALL", fullyIdle: true)
+        expect(!repeated, "repeating a Stop for the same turn does not send another completion")
+
+        let canceled = try record("Stop", conversation: second, reason: "USER_CANCELED", fullyIdle: true)
+        expect(!canceled && !AgyActivity.isRunning(in: activity), "canceling clears activity and stays silent")
+        _ = try record("PreInvocation", conversation: first)
+        let failed = try record("Stop", conversation: first, reason: "ERROR", fullyIdle: true)
+        expect(!failed && !AgyActivity.isRunning(in: activity), "an error clears activity and stays silent")
+        _ = try record("PreInvocation", conversation: first)
+        let next = try record("Stop", conversation: first, reason: "NO_TOOL_CALL", fullyIdle: true)
+        expect(next && !AgyActivity.isRunning(in: activity), "a new turn in the same conversation can send a completion")
     }
 
     private static func checkIdentityMigration(_ directory: URL) throws {
@@ -249,11 +318,11 @@ struct RuntimeChecks {
         ], agy: [
             .init(start: "2026-11-02", counts: agyCounts),
             .init(start: "2026-10-31", counts: agyCounts)
-        ])
+        ], kimi: [.init(startDate: "2026-11-02", tokens: 11)])
         expect(daily.map(\.id) == [.day("2026-11-01"), .day("2026-11-02")], "the daily plot keeps the displayed calendar window")
         expect(daily.first?.agyCounts == nil && daily.last?.agyCounts == agyCounts,
                "daily counts are matched by date even when the sources cover different dates")
-        expect(daily.map(\.totalTokens) == [20, 14], "each stacked bar scales by the combined provider totals")
+        expect(daily.map(\.totalTokens) == [20, 25], "each stacked bar scales by the three combined provider totals")
 
         let calendar = CodexUsageTimeline.calendar(timeZone: TimeZone(identifier: "America/Los_Angeles")!)
         let now = ISO8601DateFormatter().date(from: "2026-11-01T09:30:00Z")!
@@ -262,7 +331,9 @@ struct RuntimeChecks {
         let hourly = DashboardUsageBucket.hourly(codex: [.init(hourStart: previous, tokens: 20)], agy: [
             .init(start: current, counts: agyCounts),
             .init(start: previous, counts: .init())
-        ], now: now, calendar: calendar)
+        ], kimi: [.init(hourStart: current, tokens: 11)], now: now, calendar: calendar)
+        expect(hourly.last?.kimiTokens == 11 && hourly.last?.totalTokens == 21,
+               "Kimi counts are aligned to the same hour as the other providers")
         expect(hourly.count == 48 && hourly.last?.id == .hour(current), "the hourly timeline ends at the current hour")
         let lastPair = Array(hourly.suffix(2))
         if lastPair.count == 2 {
@@ -271,6 +342,21 @@ struct RuntimeChecks {
             expect(lastPair[1].codexTokens == nil && lastPair[1].agyCounts == agyCounts,
                    "the second repeated hour shows AGY without borrowing Codex usage from the previous hour")
         }
+    }
+
+    private static func checkUsageChartStyles() {
+        expect(UsageChartBarStyle.byProvider([]).isEmpty, "no enabled CLI has no chart style")
+        for (index, provider) in IslandQuotaProvider.allCases.enumerated() {
+            expect(UsageChartBarStyle.byProvider([provider]) == [provider: .solid],
+                   "a single enabled CLI is always solid")
+            for second in IslandQuotaProvider.allCases.dropFirst(index + 1) {
+                expect(UsageChartBarStyle.byProvider([provider, second]) == [provider: .solid, second: .outlined],
+                       "any two enabled CLIs use solid and hollow in display order")
+            }
+        }
+        expect(UsageChartBarStyle.byProvider([.codex, .antigravity, .kimi])
+               == [.codex: .solid, .antigravity: .tinted, .kimi: .outlined],
+               "three CLIs use solid, lightly filled, and hollow in display order")
     }
 
     private static func checkActivityChartPreference() {
@@ -297,6 +383,268 @@ struct RuntimeChecks {
         expect(defaults.object(forKey: legacyAgyChartKey) == nil, "the legacy AGY chart preference is retired")
         migrated.toggleActivityChart()
         expect(!IslandNavigation(defaults: defaults).isActivityChartExpanded, "closing the combined chart takes precedence after migration")
+    }
+
+    private static func checkCLISelectionLimit() {
+        let installed: Set<String> = ["codex", "agy", "kimi", "fourth"]
+        var selection = IslandCLISelection(preferred: ["codex", "agy", "kimi"], limit: 3)
+        expect(!selection.canToggle("fourth", installed: installed)
+               && !selection.setEnabled(true, for: "fourth", installed: installed),
+               "a fourth installed CLI is locked out even if the caller bypasses the picker")
+        expect(selection.canToggle("kimi", installed: installed)
+               && selection.setEnabled(false, for: "kimi", installed: installed)
+               && selection.canToggle("fourth", installed: installed),
+               "the existing selection can be edited and immediately frees a slot")
+        expect(!selection.canToggle("missing", installed: installed)
+               && !selection.setEnabled(true, for: "missing", installed: installed),
+               "a missing CLI is unavailable even with an open slot")
+        expect(selection.setEnabled(true, for: "fourth", installed: installed)
+               && selection.preferred == ["codex", "agy", "fourth"],
+               "a newly selected CLI fills the vacant slot")
+        let withoutAgy = installed.subtracting(["agy"])
+        expect(selection.canToggle("kimi", installed: withoutAgy)
+               && selection.setEnabled(true, for: "kimi", installed: withoutAgy),
+               "replacing a missing selected CLI uses its vacant slot")
+        expect(selection.preferred == ["codex", "fourth", "kimi"] && !selection.canToggle("agy", installed: installed),
+               "reinstalling a displaced CLI does not override the three current selections")
+        let saved = IslandCLISelection(preferred: ["fourth", "fourth", "kimi", "codex", "agy"], limit: 3)
+        expect(saved.preferred == ["fourth", "kimi", "codex"],
+               "loading preferences keeps the first three distinct selections")
+    }
+
+    private static func checkQuotaVisibilityPreference() {
+        let suite = "x-island-quota-fixture-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            expect(false, "create quota preference fixture")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let navigation = IslandNavigation(defaults: defaults)
+        expect(navigation.quotaProviders == [.codex, .antigravity, .kimi], "quota starts visible for all three providers")
+        expect(navigation.compactQuotaProviders == navigation.quotaProviders, "the initial compact selection shows all three providers")
+        navigation.setCompactQuotaVisibility(false, for: .antigravity)
+        let reopened = IslandNavigation(defaults: defaults)
+        expect(reopened.quotaProviders == [.codex, .antigravity, .kimi], "changing compact rings leaves expanded quotas visible")
+        expect(reopened.compactQuotaProviders == [.codex, .kimi], "a compact-only change persists across restart")
+        navigation.setQuotaVisibility(false, for: .kimi)
+        expect(navigation.compactQuotaProviders == [.codex, .kimi], "the expanded switch leaves the compact selection alone")
+        expect(navigation.needsQuota(.kimi), "a compact-only provider still refreshes quota")
+        navigation.setProviderEnabled(false, for: .kimi)
+        expect(!navigation.needsQuota(.kimi) && !IslandNavigation(defaults: defaults).isProviderEnabled(.kimi),
+               "turning off support hides both placements and persists across restart")
+        navigation.setProviderEnabled(true, for: .kimi)
+        expect(!navigation.showsQuota(.kimi) && navigation.compactQuotaProviders.contains(.kimi),
+               "re-enabling support restores the independent switch settings")
+        navigation.updateInstalledQuotaProviders([.codex, .antigravity])
+        navigation.setProviderEnabled(false, for: .kimi)
+        navigation.setCompactQuotaVisibility(false, for: .kimi)
+        expect(!navigation.needsQuota(.kimi) && navigation.prefersProviderEnabled(.kimi),
+               "missing CLIs are unavailable without changing their saved preferences")
+        navigation.setCompactQuotaVisibility(true, for: .antigravity)
+        navigation.updateInstalledQuotaProviders(Set(IslandQuotaProvider.allCases))
+        expect(navigation.compactQuotaProviders.contains(.kimi), "a CLI becomes available again with its saved preferences")
+        navigation.setCompactQuotaVisibility(false, for: .antigravity)
+        navigation.setCompactQuotaVisibility(false, for: .codex)
+        navigation.setCompactQuotaVisibility(false, for: .kimi)
+        expect(IslandNavigation(defaults: defaults).compactQuotaProviders.isEmpty, "an explicit empty compact selection persists")
+        navigation.setCompactQuotaVisibility(true, for: .kimi)
+        expect(navigation.compactQuotaProviders == [.kimi], "a compact ring can be re-enabled independently")
+        for provider in IslandQuotaProvider.allCases {
+            navigation.setQuotaVisibility(false, for: provider)
+        }
+        expect(IslandNavigation(defaults: defaults).quotaProviders.isEmpty, "hiding all quota providers persists")
+        navigation.setQuotaVisibility(true, for: .kimi)
+        navigation.navigate(to: .dashboard)
+        expect(IslandNavigation(defaults: defaults).quotaProviders == [.kimi], "one provider can be re-enabled independently")
+        for provider in IslandQuotaProvider.allCases {
+            navigation.setProviderEnabled(false, for: provider)
+        }
+        expect(IslandNavigation(defaults: defaults).enabledProviders.isEmpty,
+               "reopening with an explicitly empty CLI selection does not enable any default provider")
+    }
+
+    private static func checkKimiSessionActivity(_ directory: URL) async throws {
+        let root = directory.appendingPathComponent("kimi-fixture")
+        let locks = root.appendingPathComponent("locks/sessions")
+        let session = root.appendingPathComponent("sessions/wd_workspace/session-example")
+        let agent = session.appendingPathComponent("agents/main")
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: locks, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: agent, withIntermediateDirectories: true)
+        let log = agent.appendingPathComponent("wire.jsonl")
+        let lock = locks.appendingPathComponent("session-example.lock")
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        var systemInfo = utsname()
+        guard uname(&systemInfo) == 0 else {
+            expect(false, "read the local hostname for the Kimi lock fixture")
+            return
+        }
+        let hostname = withUnsafeBytes(of: systemInfo.nodename) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        func writeLock(startedAt: Int64, holderHostname: String) throws {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "pid": getpid(), "hostname": holderHostname, "startedAt": startedAt
+            ])
+            try data.write(to: lock, options: .atomic)
+        }
+        let reader = KimiSessionActivity(dataDirectory: root)
+        try Data(#"{"title":" Fixture  session "}"#.utf8).write(to: session.appendingPathComponent("state.json"))
+        try """
+        [models."fixture/example-model"]
+        max_context_size = 1_048_576
+        [models.other]
+        max_context_size = 131072
+        """.write(to: root.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        let largePrompt = String(repeating: "x", count: 80_000)
+        try Data(("""
+        {"type":"profile.bind","modelAlias":"fixture/example-model","thinkingEffort":"high"}
+        {"type":"turn.prompt","time":\(now),"input":"\(largePrompt)"}
+        {"type":"usage.record","time":\(now),"usageScope":"turn","model":"example-model","usage":{"inputOther":60,"output":20,"inputCacheRead":30,"inputCacheCreation":10}}
+        {"type":"usage.record","time":\(now),"usageScope":"turn","model":"example-model","usage":{"inputOther":10,"output":5,"inputCacheRead":90,"inputCacheCreation":0}}
+        {"type":"token_counting.measured","tokens":105}
+        """ + "\n").utf8).write(to: log)
+
+        try writeLock(startedAt: now, holderHostname: "other.\(hostname)")
+        let remote = await reader.read()
+        expect(remote.sessions.first?.state == .interrupted, "ignore a lock from another host")
+        try writeLock(startedAt: 1, holderHostname: hostname)
+        let stale = await reader.read()
+        expect(stale.sessions.first?.state == .interrupted, "a stale lock does not match a reused PID")
+        try writeLock(startedAt: now + 1, holderHostname: hostname)
+        let previous = await reader.read()
+        expect(previous.sessions.first?.state == .interrupted, "a prior unfinished turn does not become active when the session is reopened")
+        try writeLock(startedAt: now, holderHostname: hostname)
+        let activity = await reader.read(includeHistory: true)
+        let active = activity.sessions
+        expect(active.map(\.id) == ["session-example"] && active.first?.title == "Fixture session"
+               && active.first?.model == "example-model", "read the title and model for a live turn with a large prompt")
+        expect(active.first?.state == .running && active.first?.reasoningEffort == "high" && active.first?.tokenUsage?.totalTokens == 225,
+               "read the real thinking effort and sum the main agent's reported token usage")
+        expect(active.first?.contextWindow == ThreadContextUsage(used: 105, capacity: 1_048_576),
+               "pair the latest context count with the active model alias capacity")
+        expect(activity.usage.todayTokens == 225 && activity.usage.daily.last?.tokens == 225
+               && activity.usage.hourly.last?.tokens == 225, "group Kimi calls into the same daily and hourly usage buckets")
+
+        let handle = try FileHandle(forWritingTo: log)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(("{\"type\":\"turn.ended\",\"continuation\":\"turn\"}\n"
+            + "{\"type\":\"turn.ended\",\"continuation\":\"none\"}").utf8))
+        let continuing = await reader.read().sessions
+        expect(continuing == active, "continuations and incomplete records keep a live turn visible")
+        try handle.write(contentsOf: Data("\n".utf8))
+        let completed = await reader.read().sessions
+        expect(completed.first?.state == .idle, "a completed turn stays in recent sessions while clearing activity")
+        let cutoff = Date(timeIntervalSince1970: Double(now) / 1000)
+        try handle.write(contentsOf: Data("{\"type\":\"prompt.completed\",\"reason\":\"completed\",\"time\":\(now),\"promptId\":\"one\"}\n".utf8))
+        let success = await reader.read(completionsSince: cutoff)
+        var feedback = KimiCompletionFeedback()
+        expect(feedback.shouldPlay(completedPrompts: success.completedPrompts, soundEnabled: true)
+               && !feedback.shouldPlay(completedPrompts: success.completedPrompts, soundEnabled: true),
+               "play a successful completion once across repeated polls")
+        let oldSuccess = await reader.read(completionsSince: cutoff.addingTimeInterval(1))
+        expect(oldSuccess.completedPrompts.isEmpty, "launching later does not replay previous confirmations")
+        try handle.write(contentsOf: Data("{\"type\":\"turn.prompt\",\"time\":\(now + 10)}\n".utf8))
+        let resumed = await reader.read().sessions
+        expect(resumed.first?.id == "session-example" && resumed.first?.tokenUsage?.totalTokens == 225,
+               "incremental scans carry session totals over to the next turn")
+        try handle.write(contentsOf: Data(("""
+        {"type":"token_counting.rebased","tokens":35}
+        {"type":"usage.record","time":\(now + 10),"usage":{"inputOther":1,"output":1,"inputCacheCreation":0}}
+        """ + "\n").utf8))
+        let rebasedSnapshot = await reader.read(includeHistory: true)
+        let rebased = rebasedSnapshot.sessions
+        expect(rebased.first?.contextWindow?.used == 35 && rebased.first?.tokenUsage?.totalTokens == nil
+               && rebased.first?.tokenUsage?.inputOther == 71, "handle compaction and preserve unknown cache usage")
+        expect(rebasedSnapshot.usage.todayTokens == 227 && rebasedSnapshot.usage.daily.last?.tokens == 227
+               && rebasedSnapshot.usage.hourly.last?.tokens == 227 && rebasedSnapshot.usage.todayDayStart != nil,
+               "missing cache read in one event does not wipe out aggregate Kimi daily or hourly totals")
+        try Data(#"{"title":"Updated title"}"#.utf8).write(to: session.appendingPathComponent("state.json"), options: .atomic)
+        let updatedTitle = await reader.read().sessions
+        expect(updatedTitle.first?.title == "Updated title", "state.json cache refreshes when the metadata file changes")
+        try fileManager.removeItem(at: lock)
+        let exited = await reader.read().sessions
+        expect(exited.first?.state == .interrupted, "a process exit without completion keeps the session as interrupted")
+        try handle.write(contentsOf: Data("{\"type\":\"prompt.completed\",\"reason\":\"failed\",\"time\":\(now + 10),\"promptId\":\"two\"}\n".utf8))
+        let failed = await reader.read(completionsSince: cutoff)
+        expect(failed.sessions.first?.state == .failed && failed.completedPrompts == success.completedPrompts,
+               "failed tasks remain visible without adding a success chime")
+        try handle.write(contentsOf: Data("{\"type\":\"prompt.completed\",\"reason\":\"completed\",\"time\":\(now + 10),\"promptId\":\"three\"}\n".utf8))
+        let whileMuted = await reader.read(completionsSince: cutoff, now: cutoff.addingTimeInterval(1))
+        expect(whileMuted.sessions.first?.state == .idle && whileMuted.completedPrompts == ["session-example:three"],
+               "a task completed between polls remains visible and eligible even after the lock goes away")
+        expect(!feedback.shouldPlay(completedPrompts: whileMuted.completedPrompts, soundEnabled: false)
+               && !feedback.shouldPlay(completedPrompts: whileMuted.completedPrompts, soundEnabled: true),
+               "turning sound back on does not replay a completion observed while muted")
+    }
+
+    private static func checkKimiQuotaWindows() throws {
+        let body = #"""
+        {"code":0,"data":{"kind":"ok","quota":{"usages":{
+            "limit5h":{"usedRatio":1,"resetAt":"2026-12-08T13:30:00.012Z"},
+            "limit7d":{"usedRatio":0.25,"resetAt":"2026-12-12T13:30:00Z"},
+            "monthTotal":{"usedRatio":0},
+            "monthCode":{"usedRatio":1.1},
+            "future":null
+        }}}}
+        """#
+        let windows = try KimiQuotaReader.decodeWindows(Data(body.utf8))
+        expect(windows.map(\.id) == [.limit7d, .limit5h, .monthTotal], "Kimi puts weekly first and skips invalid windows")
+        expect(windows.map(\.remainingFraction) == [0.75, 0, 1], "remaining percentages stay attached to their windows")
+        expect(windows.prefix(2).allSatisfy { $0.resetsAt != nil }, "Kimi accepts reset dates with or without fractional seconds")
+        expect(windows.last?.resetsAt == nil, "Kimi retains quota with an unavailable reset time")
+        let monthlyCode = KimiQuotaWindow(id: .monthCode, remainingFraction: 0.4, resetsAt: nil)
+        let mixedOrder = [monthlyCode] + windows.reversed()
+        expect(KimiQuotaWindow.inDisplayOrder(mixedOrder) == windows + [monthlyCode],
+               "the dashboard keeps both monthly windows below weekly and 5-hour quotas when input is shuffled")
+        let unavailable = #"{"code":0,"data":{"kind":"error","status":401}}"#
+        expect((try? KimiQuotaReader.decodeWindows(Data(unavailable.utf8))) == nil,
+               "Kimi rejects an upstream login failure inside an HTTP success")
+    }
+
+    private static func checkKimiQuotaEarlyExit(_ directory: URL) async throws {
+        let bin = directory.appendingPathComponent("kimi-early-exit-bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let stub = bin.appendingPathComponent("kimi")
+        try "#!/bin/sh\nexit 1\n".write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        let start = ProcessInfo.processInfo.systemUptime
+        do {
+            _ = try await KimiQuotaReader.readSnapshot(environment: ["PATH": bin.path], home: directory)
+            expect(false, "an early-exiting kimi CLI must fail quota lookup")
+        } catch KimiQuotaError.unavailable {
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            expect(elapsed < 3, "an early-exiting kimi CLI fails promptly instead of waiting for the 8s timeout (took \(elapsed)s)")
+        }
+    }
+
+    private static func checkExecutableSymlinkHandling(_ directory: URL) throws {
+        let fm = FileManager.default
+        let folder = directory.appendingPathComponent("symlink-check", isDirectory: true)
+        let targetDir = folder.appendingPathComponent("dir", isDirectory: true)
+        let targetBin = folder.appendingPathComponent("bin-tool")
+        let dirLink = folder.appendingPathComponent("dir-link")
+        let binLink = folder.appendingPathComponent("bin-link")
+        try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        try "#!/bin/sh\nexit 0\n".write(to: targetBin, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: targetBin.path)
+        try fm.createSymbolicLink(at: dirLink, withDestinationURL: targetDir)
+        try fm.createSymbolicLink(at: binLink, withDestinationURL: targetBin)
+        expect(!CodexExecutableLocator.isExecutableFile(at: dirLink), "a symlink to a directory is not an executable file")
+        expect(CodexExecutableLocator.isExecutableFile(at: binLink), "a symlink to an executable file is accepted")
+    }
+
+    private static func checkKimiSubscriptionPlan() {
+        let profile = #"{"code":0,"data":{"kind":"ok","userInfo":{"userLevel":2,"userLevelName":" Moderato "}}}"#
+        expect(KimiQuotaReader.decodePlan(Data(profile.utf8)) == "Moderato",
+               "Kimi displays the plan name returned by the account endpoint")
+        let missingName = #"{"code":0,"data":{"kind":"ok","userInfo":{"userLevel":2}}}"#
+        expect(KimiQuotaReader.decodePlan(Data(missingName.utf8)) == nil,
+               "Kimi omits the badge when the API provides only a numeric level")
+        let denied = #"{"code":0,"data":{"kind":"error","status":401}}"#
+        expect(KimiQuotaReader.decodePlan(Data(denied.utf8)) == nil,
+               "Kimi omits the badge when the account request fails")
     }
 
     private static func checkAgyUsage(_ directory: URL) throws {

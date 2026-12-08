@@ -145,13 +145,14 @@ struct CodexModelConfiguration: Codable {
         return result
     }
 
-    private var modelsByMaxScore: [CatalogModel] {
+    private var latestCodexModelsByMaxScore: [CatalogModel] {
         var maxScores: [String: Double] = [:]
         for entry in aaScores ?? [] where entry.effort == "max" {
             maxScores[entry.model] = entry.score
         }
+        let excluded = supersededModelIDs.union(Self.antigravityModels.map(\.id))
         // Swift's stable sort keeps catalog order for ties and missing scores.
-        return (catalog ?? []).sorted {
+        return (catalog ?? []).filter { !excluded.contains($0.id) }.sorted {
             (maxScores[$0.id] ?? -.infinity) > (maxScores[$1.id] ?? -.infinity)
         }
     }
@@ -160,15 +161,10 @@ struct CodexModelConfiguration: Codable {
         let antigravityByPrice = Self.antigravityModels.sorted {
             (rate(for: $0.id)?.output ?? -.infinity) > (rate(for: $1.id)?.output ?? -.infinity)
         }
-        let antigravityIDs = Set(antigravityByPrice.map(\.id))
-        let ordered = modelsByMaxScore.filter { !antigravityIDs.contains($0.id) }
-        let olderIDs = supersededModelIDs
-        return ordered.filter { !olderIDs.contains($0.id) }
-            + ordered.filter { olderIDs.contains($0.id) }
-            + antigravityByPrice
+        return latestCodexModelsByMaxScore + antigravityByPrice
     }
 
-    var supersededModelIDs: Set<String> {
+    private var supersededModelIDs: Set<String> {
         let models = catalog ?? []
         let versions = models.compactMap { Self.modelFamilyVersion($0.id) }
         return Set(models.filter { model in
@@ -181,10 +177,7 @@ struct CodexModelConfiguration: Codable {
     }
 
     var aaModels: [CatalogModel] {
-        let olderIDs = supersededModelIDs
-        let antigravityIDs = Set(Self.antigravityModels.map(\.id))
-        return modelsByMaxScore.filter { !olderIDs.contains($0.id) && !antigravityIDs.contains($0.id) }
-            + Self.antigravityModels
+        latestCodexModelsByMaxScore + Self.antigravityModels
     }
 
     private static func modelFamilyVersion(_ id: String) -> (family: String, version: [Int])? {
