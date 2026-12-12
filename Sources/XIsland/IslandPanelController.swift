@@ -28,6 +28,7 @@ final class IslandPanelController: NSObject {
     )
     private let viewModel: CodexStatusViewModel
     private let navigation: IslandNavigation
+    private var modelRowCount = 0
     private var subscriptions = Set<AnyCancellable>()
     private let displayGeometry = IslandDisplayGeometry()
     private let displaySelection: IslandDisplaySelectionModel
@@ -81,6 +82,17 @@ final class IslandPanelController: NSObject {
         panel.onPopoverDismissed = { [weak self] in
             self?.evaluatePointerPosition(forceHoverUpdate: true)
         }
+        configurationService.$configuration
+            .map { $0?.aaModels.count ?? 0 }
+            .removeDuplicates()
+            .sink { [weak self] count in
+                guard let self else { return }
+                self.modelRowCount = count
+                if self.viewModel.isExpanded && self.navigation.page.isModelInformationPage {
+                    self.reposition(animated: false)
+                }
+            }
+            .store(in: &subscriptions)
         navigation.$page
             .removeDuplicates()
             .dropFirst()
@@ -442,15 +454,13 @@ final class IslandPanelController: NSObject {
 
     private func size(for screen: NSScreen, topRegionHeight: CGFloat) -> NSSize {
         if viewModel.isExpanded {
+            let height = IslandLayout.expandedBodyHeight(
+                for: navigation.page, isActivityChartExpanded: navigation.isActivityChartExpanded,
+                quotaCount: navigation.quotaProviders.count, modelRowCount: modelRowCount
+            ) + IslandLayout.expandedHeaderHeight(forTopRegionHeight: topRegionHeight)
             return NSSize(
                 width: min(IslandLayout.expandedWidth, screen.visibleFrame.width - 24),
-                height: IslandLayout.expandedBodyHeight(
-                    for: navigation.page, isActivityChartExpanded: navigation.isActivityChartExpanded,
-                    quotaCount: navigation.quotaProviders.count
-                )
-                    + IslandLayout.expandedHeaderHeight(
-                        forTopRegionHeight: topRegionHeight
-                    )
+                height: navigation.page.isModelInformationPage ? min(height, screen.visibleFrame.height) : height
             )
         }
 

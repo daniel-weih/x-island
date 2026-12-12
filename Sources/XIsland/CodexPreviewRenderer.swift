@@ -1227,7 +1227,8 @@ enum CodexPreviewRenderer {
             renderedSize = CGSize(
                 width: size.width,
                 height: IslandLayout.expandedBodyHeight(
-                    for: page, isActivityChartExpanded: activityChartExpanded, quotaCount: navigation.quotaProviders.count
+                    for: page, isActivityChartExpanded: activityChartExpanded, quotaCount: navigation.quotaProviders.count,
+                    modelRowCount: configurationService?.configuration?.aaModels.count ?? 0
                 )
                     + IslandLayout.expandedHeaderHeight(forTopRegionHeight: displayGeometry.topRegionHeight)
             )

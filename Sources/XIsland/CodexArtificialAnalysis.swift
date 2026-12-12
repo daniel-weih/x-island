@@ -4,7 +4,6 @@ import CoreFoundation
 /// Reads the public site's serialized page data without executing its JavaScript.
 enum CodexArtificialAnalysis {
     static let modelsURL = URL(string: "https://artificialanalysis.ai/models")!
-    private static let efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 
     struct ModelIssue: CustomStringConvertible {
         let model: String
@@ -150,12 +149,7 @@ enum CodexArtificialAnalysis {
                   release["slug"] as? String == modelID.replacingOccurrences(of: ".", with: "-"),
                   let name = object["name"] as? String,
                   let rawScore = object["intelligenceIndex"] else { continue }
-            // Release pages currently omit effort.slug; the exact displayed suffix is authoritative.
-            let suffix = CodexConfigurationRefresh.captures(
-                "^" + NSRegularExpression.escapedPattern(for: releaseName) + #" \(([A-Za-z-]+)\)$"#, name).first?.first?.lowercased()
-            let effort = (object["effort"] as? [String: Any])?["slug"] as? String
-                ?? (suffix == "non-reasoning" ? "none" : suffix)
-            guard let effort, efforts.contains(effort) else { throw CodexConfigurationRefresh.RefreshError.invalidAA }
+            guard let (effort, level) = try parseEffort(object["effort"], name: name, releaseName: releaseName) else { continue }
             let score: Double?
             if rawScore is NSNull { score = nil }
             else {
@@ -166,12 +160,46 @@ enum CodexArtificialAnalysis {
                 score = number.doubleValue
             }
             let entry = CodexModelConfiguration.AAScore(model: modelID, effort: effort, score: score,
-                                                        version: version, source: source.absoluteString)
-            if let previous = result[effort], previous != entry { throw CodexConfigurationRefresh.RefreshError.invalidAA }
+                                                        version: version, source: source.absoluteString, effortLevel: level)
+            if let previous = result[effort] {
+                guard previous.score == score else { throw CodexConfigurationRefresh.RefreshError.invalidAA }
+                if level == nil { continue }
+                if let existing = previous.effortLevel, existing != level { throw CodexConfigurationRefresh.RefreshError.invalidAA }
+            }
             result[effort] = entry
         }
         guard !result.isEmpty else { throw CodexConfigurationRefresh.RefreshError.invalidAA }
-        return efforts.compactMap { result[$0] }
+        return CodexModelConfiguration.AAScore.orderedEfforts(in: Array(result.values)).compactMap { result[$0] }
+    }
+
+    private static func parseEffort(_ raw: Any?, name: String, releaseName: String) throws -> (String, Int?)? {
+        typealias AAScore = CodexModelConfiguration.AAScore
+        let invalid = CodexConfigurationRefresh.RefreshError.invalidAA
+        let metadata = raw as? [String: Any]
+        guard raw == nil || metadata != nil else { throw invalid }
+        var level: Int?
+        if let value = metadata?["level"], !(value is NSNull) {
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let integer = Int(exactly: number.doubleValue), integer >= 0 else { throw invalid }
+            level = integer
+        }
+        if let value = metadata?["slug"] {
+            // A malformed slug must not be silently replaced by the display name.
+            guard let text = value as? String else { throw invalid }
+            let slug = AAScore.normalizedEffort(text)
+            guard CodexModelConfiguration.isID(slug) else { throw invalid }
+            return (slug, level)
+        }
+        // Legacy pages provide only level and name. A bare parenthetical label
+        // without effort metadata is not evidence of a new reasoning effort.
+        let pattern = "^" + NSRegularExpression.escapedPattern(for: releaseName) + #" \(([A-Za-z0-9][A-Za-z0-9.-]*)\)$"#
+        guard let suffix = CodexConfigurationRefresh.captures(pattern, name).first?.first else {
+            if level != nil { throw invalid }
+            return nil
+        }
+        let slug = AAScore.normalizedEffort(suffix)
+        guard level != nil || AAScore.defaultLevels[slug] != nil else { return nil }
+        return (slug, level)
     }
 
     private static func indexVersions(in objects: [[String: Any]]) -> Set<String> {

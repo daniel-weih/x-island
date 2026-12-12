@@ -64,8 +64,11 @@ struct CodexConfigurationUpdateCard: View {
         switch service.aaOnlyIssue {
         case .retained:
             return language.text("费率与目录已更新 · AA 待刷新", "Pricing & catalog updated · AA pending")
-        case .incomplete:
-            return language.text("AA 部分评分待同步", "Some AA scores pending")
+        case .incomplete(let models):
+            if models.count == 1, let model = models.first {
+                return language.text("AA 更新失败 · \(model)", "AA update failed · \(model)")
+            }
+            return language.text("AA 更新失败 · \(models.count) 个模型", "AA update failed for \(models.count) models")
         case nil: break
         }
         if service.error != nil { return language.text("更新异常 · 查看详情", "Update issue · See details") }
@@ -81,6 +84,27 @@ private struct CodexModelInfoCardStyle: ViewModifier {
             .padding(.vertical, 6)
             .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.07), lineWidth: 1))
+    }
+}
+
+private func modelGridRows<Cells: View>(
+    _ rows: [CodexModelConfiguration.ModelRow], language: IslandInterfaceLanguage, valueOpacity: Double,
+    @ViewBuilder cells: @escaping (CodexModelConfiguration.CatalogModel) -> Cells
+) -> some View {
+    let firstPreviousID = rows.first(where: \.isPreviousVersion)?.id
+    return ForEach(rows) { row in
+        if row.id == firstPreviousID {
+            Divider().overlay(.white.opacity(0.08)).gridCellUnsizedAxes(.horizontal)
+        }
+        let name = row.model.displayName
+        let label = row.isPreviousVersion ? name + language.text("（上一版）", " (previous version)") : name
+        GridRow {
+            Text(name).lineLimit(1)
+                .foregroundStyle(.white.opacity(row.isPreviousVersion ? 0.46 : 0.8))
+                .help(label).accessibilityLabel(label)
+            cells(row.model)
+        }
+        .foregroundStyle(.white.opacity(row.isPreviousVersion ? 0.46 : valueOpacity))
     }
 }
 
@@ -136,16 +160,11 @@ struct CodexModelInformationPage: View {
                             }
                             .font(.system(size: 10)).foregroundStyle(.white.opacity(0.4))
                             Divider().overlay(.white.opacity(0.08)).gridCellUnsizedAxes(.horizontal)
-                            ForEach(service.configuration?.pricingModels ?? [], id: \.id) { model in
+                            modelGridRows(service.configuration?.pricingModels ?? [], language: language, valueOpacity: 0.65) { model in
                                 let rate = service.configuration?.rate(for: model.id)
-                                GridRow {
-                                    Text(model.displayName).lineLimit(1)
-                                        .foregroundStyle(.white.opacity(0.8))
-                                        .help(model.displayName)
-                                    priceCell(rate?.input)
-                                    priceCell(rate?.cachedInput)
-                                    priceCell(rate?.output)
-                                }
+                                priceCell(rate?.input)
+                                priceCell(rate?.cachedInput)
+                                priceCell(rate?.output)
                             }
                         }
                         if service.configuration?.catalog?.isEmpty != false {
@@ -191,7 +210,7 @@ struct CodexModelInformationPage: View {
         let format = FloatingPointFormatStyle<Double>.Currency(code: "USD", locale: Locale(identifier: "en_US"))
             .precision(.fractionLength(2...6))
         return Text(value.map { $0.formatted(format) } ?? "—").monospacedDigit()
-            .font(.system(size: 10)).foregroundStyle(.white.opacity(0.65))
+            .font(.system(size: 10))
             .frame(minWidth: 44, alignment: .trailing)
     }
     private func date(_ date: Date?) -> String {
@@ -204,6 +223,8 @@ struct CodexAAScoresSection: View {
     let language: IslandInterfaceLanguage
 
     var body: some View {
+        let rows = configuration?.aaModels ?? []
+        let efforts = configuration?.visibleAAEfforts(for: rows) ?? []
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(language.text("AA 评分", "AA scores")).fontWeight(.semibold).fixedSize()
@@ -217,11 +238,11 @@ struct CodexAAScoresSection: View {
                         .lineLimit(1).help(updateLabel)
                 }
             }
-            if !models.isEmpty {
+            if !rows.isEmpty {
                 ViewThatFits(in: .horizontal) {
-                    scoreTable
+                    scoreTable(rows, efforts: efforts)
                     ScrollView(.horizontal) {
-                        scoreTable.fixedSize(horizontal: true, vertical: false)
+                        scoreTable(rows, efforts: efforts).fixedSize(horizontal: true, vertical: false)
                     }
                 }
             }
@@ -233,18 +254,8 @@ struct CodexAAScoresSection: View {
         .font(.system(size: 11))
         .foregroundStyle(.white.opacity(0.8))
     }
-    private var models: [CodexModelConfiguration.CatalogModel] { configuration?.aaModels ?? [] }
 
-    private var efforts: [String] {
-        let visibleIDs = Set(models.map(\.id))
-        let entries = (configuration?.aaScores ?? []).filter { visibleIDs.contains($0.model) }
-        let available = Set((models.flatMap(\.reasoningEfforts) + entries.map(\.effort))
-            .filter { $0.lowercased() != "ultra" })
-        let order = ["max", "xhigh", "high", "medium", "low", "minimal", "none"]
-        return order.filter { available.contains($0) } + available.subtracting(order).sorted()
-    }
-
-    private var scoreTable: some View {
+    private func scoreTable(_ rows: [CodexModelConfiguration.ModelRow], efforts: [String]) -> some View {
         Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 2) {
             GridRow {
                 Text(language.text("模型", "Model"))
@@ -256,17 +267,12 @@ struct CodexAAScoresSection: View {
             }
             .font(.system(size: 10)).foregroundStyle(.white.opacity(0.4))
             Divider().overlay(.white.opacity(0.08)).gridCellUnsizedAxes(.horizontal)
-            ForEach(models, id: \.id) { model in
-                GridRow {
-                    Text(model.displayName).lineLimit(1)
-                        .foregroundStyle(.white.opacity(0.8))
-                        .help(model.displayName)
-                    ForEach(efforts, id: \.self) { effort in
-                        let value = score(model.id, effort: effort)
-                        Text(value ?? "—").monospacedDigit()
-                            .font(.system(size: 10)).foregroundStyle(.white.opacity(0.6))
-                            .accessibilityLabel(value ?? language.text("暂无评分", "No score"))
-                    }
+            modelGridRows(rows, language: language, valueOpacity: 0.6) { model in
+                ForEach(efforts, id: \.self) { effort in
+                    let value = score(model.id, effort: effort)
+                    Text(value ?? "—").monospacedDigit()
+                        .font(.system(size: 10))
+                        .accessibilityLabel(value ?? language.text("暂无评分", "No score"))
                 }
             }
         }

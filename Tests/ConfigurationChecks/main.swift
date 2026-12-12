@@ -60,6 +60,7 @@ struct ConfigurationChecks {
         precondition(oldSample.issues.isEmpty && oldSample.scores.map(\.score) == aaScores.map(\.score))
         let newSample = try await fetchSample(currentFixture, pages: [solPath: currentFixture])
         precondition(newSample.version == "v5.0.2" && newSample.scores.map(\.score) == [54.6592388643199])
+        try await checkNewAAEfforts(root: root, base: base)
         let neonPath = "/models/gemini-4-neon"
         let neonPage = currentFixture.replacingOccurrences(of: "gpt-6-1-sol", with: "gemini-4-neon")
             .replacingOccurrences(of: "GPT-6.1 Sol", with: "Gemini 4 Neon")
@@ -135,6 +136,8 @@ struct ConfigurationChecks {
         precondition(unscored.first?.score == nil)
         let nonReasoning = try CodexArtificialAnalysis.parseScores(aaFixture.replacingOccurrences(of: "(Low)", with: "(Non-reasoning)"), modelID: "gpt-6.1-sol", source: aaSource)
         precondition(nonReasoning.first?.effort == "none" && nonReasoning.first?.score == aaScores.first?.score)
+        let newSuffix = try CodexArtificialAnalysis.parseScores(aaFixture.replacingOccurrences(of: "(Low)", with: "(Future-2)"), modelID: "gpt-6.1-sol", source: aaSource)
+        precondition(newSuffix.first { $0.effort == "future-2" }?.score == aaScores.first?.score)
         var mixedCache = base
         mixedCache.aaScores = aaScores + mixed.scores
         let legacyCache = try CodexModelConfiguration.decode(JSONEncoder().encode(mixedCache))
@@ -150,23 +153,47 @@ struct ConfigurationChecks {
         aaTable.catalog = ["gpt-6.9-sol", "gpt-6.10-sol", "gpt-6-terra", "gpt-6-luna"].map {
             .init(id: $0, displayName: $0, reasoningEfforts: ["low", "high"], serviceTiers: [])
         }
-        precondition(Set(aaTable.aaModels.map(\.id)) == Set(["gpt-6.10-sol", "gpt-6-terra", "gpt-6-luna"] + googleIDs))
+        let previousSol = ["gpt-6.9-sol"]
+        precondition(aaTable.aaModels.map(\.id) == ["gpt-6.10-sol", "gpt-6-terra", "gpt-6-luna"] + googleIDs + previousSol)
+        precondition(aaTable.aaModels.filter(\.isPreviousVersion).map(\.id) == previousSol)
         func score(_ model: String, _ effort: String, _ value: Double?) -> CodexModelConfiguration.AAScore {
             .init(model: model, effort: effort, score: value, version: "v5.0.1", source: aaSource.absoluteString)
         }
         aaTable.aaScores = [score("gpt-6.9-sol", "max", 95), score("gpt-6.10-sol", "max", nil),
                             score("gpt-6.10-sol", "high", 90), score("gpt-6-terra", "max", 50),
                             score("gpt-6-luna", "max", 55)]
-        precondition(aaTable.aaModels.map(\.id) == ["gpt-6-luna", "gpt-6-terra", "gpt-6.10-sol"] + googleIDs)
+        precondition(aaTable.aaModels.map(\.id) == ["gpt-6-luna", "gpt-6-terra", "gpt-6.10-sol"] + googleIDs + previousSol)
         aaTable.aaScores = [score("gpt-6-terra", "max", 50), score("gpt-6-luna", "max", 50)]
-        precondition(aaTable.aaModels.map(\.id) == ["gpt-6-terra", "gpt-6-luna", "gpt-6.10-sol"] + googleIDs)
+        let latest = ["gpt-6-terra", "gpt-6-luna", "gpt-6.10-sol"]
+        precondition(aaTable.aaModels.map(\.id) == latest + googleIDs + previousSol)
         aaTable.catalog! += ["gpt-5-sol", "gpt-5-terra", "gpt-5-luna", "gpt-6-sol"].map {
             .init(id: $0, displayName: $0, reasoningEfforts: ["max"], serviceTiers: [])
         }
         aaTable.aaScores! += [score("gpt-6.9-sol", "high", 99), score("gpt-5-sol", "max", 60),
                               score("gpt-5-terra", "max", 90), score("gpt-5-luna", "max", 60)]
-        precondition(aaTable.pricingModels.map(\.id) == ["gpt-6-terra", "gpt-6-luna", "gpt-6.10-sol"] + googlePriceOrder)
+        let previous = ["gpt-5-terra", "gpt-5-luna", "gpt-6.9-sol"]
+        precondition(aaTable.aaModels.map(\.id) == latest + googleIDs + previous)
+        precondition(aaTable.pricingModels.map(\.id) == latest + googlePriceOrder + previous)
+        for rows in [aaTable.aaModels, aaTable.pricingModels] {
+            precondition(rows.filter(\.isPreviousVersion).map(\.id) == previous)
+        }
         precondition(aaTable.rate(for: "gpt-6-sol") != nil)
+        // A newly listed version moves its predecessor below every provider, even before AA scores arrive.
+        var comparison = base
+        comparison.catalog = ["gpt-6.2-astra", "gpt-6-astra", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-fixture"].map {
+            .init(id: $0, displayName: $0, reasoningEfforts: ["max"], serviceTiers: [])
+        }
+        comparison.aaScores = [score("gpt-6.2-astra", "max", 62.2)]
+        for rows in [comparison.aaModels, comparison.pricingModels] {
+            precondition(rows.filter(\.isPreviousVersion).map(\.id) == ["gpt-6.2-astra"])
+            precondition(rows.last?.id == "gpt-6.2-astra" && !rows.contains { $0.id == "gpt-6-astra" })
+            precondition(rows.prefix(3).map(\.id) == ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-fixture"])
+        }
+        comparison.catalog?.append(.init(id: "gpt-6.4-astra", displayName: "New", reasoningEfforts: [], serviceTiers: []))
+        for rows in [comparison.aaModels, comparison.pricingModels] {
+            precondition(rows.filter(\.isPreviousVersion).map(\.id) == ["gpt-6.3-astra"])
+            precondition(rows.last?.id == "gpt-6.3-astra" && !rows.contains { $0.id == "gpt-6.2-astra" })
+        }
         let now = ISO8601DateFormatter().date(from: "2026-11-02T08:00:00Z")!
         let cacheData = Data(#"{"fetched_at":"2026-11-02T08:00:00.000Z","models":[{"slug":"gpt-6.1-sol","visibility":"list"},{"slug":"gpt-hidden","visibility":"hide"},{"slug":"gpt-cache-only","visibility":"list"}]}"#.utf8)
         var staleCatalog = base
@@ -329,7 +356,8 @@ struct ConfigurationChecks {
         let hybrid = try await refreshAA(.success(terraTimeout))
         precondition(hybrid.aaScores == noValues.scores + full.scores.filter { $0.model == "gpt-6.1-terra" })
         precondition(hybrid.aaUpdatedAt == syncTime && fullCache.aaUpdatedAt != hybrid.aaUpdatedAt)
-        precondition(partialService.aaOnlyIssue == .incomplete && partialService.error?.contains("gpt-6.1-terra") == true)
+        precondition(partialService.aaOnlyIssue == .incomplete(models: ["gpt-6.1-terra"])
+                     && partialService.error?.contains("gpt-6.1-terra") == true)
         for failure: Result<CodexArtificialAnalysis.Snapshot, Error> in [.success(allTimedOut), .failure(URLError(.timedOut))] {
             let retained = try await refreshAA(failure)
             precondition(partialService.aaOnlyIssue == .retained && retained.aaUpdatedAt == hybrid.aaUpdatedAt)
@@ -598,6 +626,67 @@ struct ConfigurationChecks {
             try await checkLive(base)
         }
         print("Configuration checks passed")
+    }
+
+    private static func checkNewAAEfforts(root: URL, base: CodexModelConfiguration) async throws {
+        let page = try String(contentsOf: root.appendingPathComponent("Tests/ConfigurationChecks/aa-astra.html"), encoding: .utf8)
+        let model = CodexModelConfiguration.CatalogModel(id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra",
+                                                       reasoningEfforts: ["max", "persistent"], serviceTiers: [])
+        var configuration = base
+        configuration.catalog = [model]
+        // AA can publish a new effort before it appears in the local catalog.
+        for effort in ["persistent", "future-2"] {
+            let sample = page.replacingOccurrences(of: "persistent", with: effort)
+            let snapshot = try await CodexArtificialAnalysis.fetchScores([model]) { url in
+                precondition(["/models", "/models/gpt-6-3-astra"].contains(url.path))
+                return sample
+            }
+            try snapshot.requireComplete()
+            let updated = try snapshot.applying(to: configuration, at: Date())
+            precondition(updated.aaScores?.map(\.effort) == ["max", effort])
+            precondition(updated.aaScores?.map(\.score) == [64.0301395661311, 62.9643205480681])
+        }
+        let field = #"\"effort\":{\"slug\":\"persistent\",\"level\":70},"#
+        precondition(page.contains(field))
+        // A label alone is insufficient evidence of a new effort. Preserve valid siblings.
+        let legacy = page.replacingOccurrences(of: field, with: "")
+        let known = try await CodexArtificialAnalysis.fetchScores([model]) { _ in legacy }
+        precondition(known.scores.map(\.effort) == ["max", "persistent"])
+        for label in ["Preview", "2026-12"] {
+            let sample = legacy.replacingOccurrences(of: "(Persistent)", with: "(\(label))")
+            let snapshot = try await CodexArtificialAnalysis.fetchScores([model]) { _ in sample }
+            try snapshot.requireComplete()
+            precondition(snapshot.scores.map(\.effort) == ["max"], "Unexpected AA column for \(label)")
+        }
+        // A present but malformed field must not fall back to an otherwise valid name.
+        for invalid in [#"\"bad/id\""#, #"\"bad id\""#, #"\"\""#, #"\"max\""#, "null", "42", "true", "[]", "{}"] {
+            let sample = page.replacingOccurrences(of: #"\"persistent\""#, with: invalid)
+            let snapshot = try await CodexArtificialAnalysis.fetchScores([model]) { _ in sample }
+            precondition(snapshot.issues.map(\.model) == [model.id] && snapshot.scores.isEmpty)
+        }
+        for invalid in ["null", "42", "false", "[]", #"\"persistent\""#,
+                        #"{\"level\":true}"#, #"{\"level\":-1}"#, #"{\"level\":1.5}"#] {
+            let sample = page.replacingOccurrences(of: field, with: #"\"effort\":"# + invalid + ",")
+            let snapshot = try await CodexArtificialAnalysis.fetchScores([model]) { _ in sample }
+            precondition(snapshot.issues.map(\.model) == [model.id] && snapshot.scores.isEmpty)
+        }
+        let conflicting = page + page.replacingOccurrences(of: #"\"level\":70"#, with: #"\"level\":60"#)
+        let conflict = try await CodexArtificialAnalysis.fetchScores([model]) { _ in conflicting }
+        precondition(conflict.issues.map(\.model) == [model.id] && conflict.scores.isEmpty)
+        // Synthetic identifiers exercise the column order after a cache round trip.
+        configuration.catalog = [.init(id: model.id, displayName: model.displayName,
+            reasoningEfforts: ["high", "medium", "ultra", "persistent", "test-z"], serviceTiers: [])]
+        for (metadata, expected) in [
+            (#"{\"slug\":\"Test-A\",\"level\":35}"#, ["persistent", "max", "high", "test-a", "medium", "test-z"]),
+            (#"{\"slug\":\"test-a\"}"#, ["persistent", "max", "high", "medium", "test-a", "test-z"]),
+            (#"{\"slug\":\"test-a\",\"level\":80}"#, ["test-a", "persistent", "max", "high", "medium", "test-z"])
+        ] {
+            let sample = page.replacingOccurrences(of: field, with: #"\"effort\":"# + metadata + ",")
+            let snapshot = try await CodexArtificialAnalysis.fetchScores([model]) { _ in sample }
+            try snapshot.requireComplete()
+            let updated = try snapshot.applying(to: configuration, at: Date())
+            precondition(updated.visibleAAEfforts(for: updated.aaModels.filter { $0.id == model.id }) == expected)
+        }
     }
 
     private static func checkLive(_ base: CodexModelConfiguration) async throws {

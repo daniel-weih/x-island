@@ -43,12 +43,18 @@ enum IslandLayout {
     static let settingsRowSpacing: CGFloat = 6
 
     static func expandedBodyHeight(
-        for page: IslandPage, isActivityChartExpanded: Bool, quotaCount: Int = IslandQuotaProvider.allCases.count
+        for page: IslandPage, isActivityChartExpanded: Bool, quotaCount: Int = IslandQuotaProvider.allCases.count,
+        modelRowCount: Int = 0
     ) -> CGFloat {
         guard page == .dashboard else {
             let rowCount: CGFloat = 6
-            return expandedSeparatorHeight + settingsTopPadding + settingsHeaderHeight
+            let settingsHeight = expandedSeparatorHeight + settingsTopPadding + settingsHeaderHeight
                 + rowCount * (settingsRowHeight + settingsRowSpacing) + settingsBottomPadding
+            guard page.isModelInformationPage else { return settingsHeight }
+            // Both grids show the same models. Reserve room for their headings, dividers and insets.
+            let headingsAndInsets: CGFloat = 160
+            let rowHeightWithSpacing: CGFloat = 16
+            return max(settingsHeight, headingsAndInsets + 2 * CGFloat(modelRowCount) * rowHeightWithSpacing)
         }
         let chartHeader = activityChartHeaderHeight + activityChartVerticalInset * 2
         let chartPlot = activityChartPlotHeight + activityChartAxisHeight

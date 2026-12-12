@@ -43,6 +43,35 @@ struct CodexModelConfiguration: Codable {
         let score: Double?
         let version: String
         let source: String
+        var effortLevel: Int? = nil
+
+        // Older caches and catalog-only entries don't include AA's numeric level.
+        static let defaultLevels = ["none": 0, "minimal": 10, "low": 20, "medium": 30, "high": 40,
+                                    "xhigh": 50, "max": 60, "persistent": 70, "ultra": 80]
+
+        static func normalizedEffort(_ value: String) -> String {
+            let slug = value.lowercased()
+            return slug == "non-reasoning" ? "none" : slug
+        }
+
+        static func orderedEfforts(in scores: [AAScore], including catalog: [String] = [], descending: Bool = false) -> [String] {
+            var available = Set(catalog.map(normalizedEffort))
+            var levels: [String: Int] = [:]
+            for entry in scores {
+                available.insert(entry.effort)
+                if let level = entry.effortLevel {
+                    levels[entry.effort] = max(levels[entry.effort] ?? level, level)
+                }
+            }
+            return available.sorted { lhs, rhs in
+                let left = levels[lhs] ?? defaultLevels[lhs]
+                let right = levels[rhs] ?? defaultLevels[rhs]
+                if left == right { return lhs < rhs }
+                // Unranked efforts follow the ranked ones in either direction.
+                guard let left, let right else { return left != nil }
+                return descending ? left > right : left < right
+            }
+        }
     }
 
     struct Rate: Codable, Equatable {
@@ -113,6 +142,7 @@ struct CodexModelConfiguration: Codable {
               (card.aaScores.map { scores in
                   Set(scores.map { $0.model + "/" + $0.effort }).count == scores.count && scores.allSatisfy {
                       Self.isID($0.model) && Self.isID($0.effort)
+                          && ($0.effortLevel.map { $0 >= 0 } ?? true)
                           && ($0.score.map { $0.isFinite && (0...100).contains($0) } ?? true)
                           && $0.version == card.aaIndexVersion
                           && URL(string: $0.source)?.scheme == "https"
@@ -145,39 +175,52 @@ struct CodexModelConfiguration: Codable {
         return result
     }
 
-    private var latestCodexModelsByMaxScore: [CatalogModel] {
+    struct ModelRow: Identifiable {
+        let model: CatalogModel
+        let isPreviousVersion: Bool
+        var id: String { model.id }
+    }
+
+    var aaModels: [ModelRow] {
+        modelRows(antigravity: Self.antigravityModels)
+    }
+
+    func visibleAAEfforts(for rows: [ModelRow]) -> [String] {
+        let ids = Set(rows.map(\.id))
+        let scores = (aaScores ?? []).filter { ids.contains($0.model) }
+        return AAScore.orderedEfforts(in: scores, including: rows.flatMap(\.model.reasoningEfforts), descending: true)
+            .filter { $0 != "ultra" }
+    }
+
+    var pricingModels: [ModelRow] {
+        modelRows(antigravity: Self.antigravityModels.sorted {
+            (rate(for: $0.id)?.output ?? -.infinity) > (rate(for: $1.id)?.output ?? -.infinity)
+        })
+    }
+
+    private func modelRows(antigravity: [CatalogModel]) -> [ModelRow] {
         var maxScores: [String: Double] = [:]
         for entry in aaScores ?? [] where entry.effort == "max" {
             maxScores[entry.model] = entry.score
         }
-        let excluded = supersededModelIDs.union(Self.antigravityModels.map(\.id))
+        let excluded = Set(antigravity.map(\.id))
         // Swift's stable sort keeps catalog order for ties and missing scores.
-        return (catalog ?? []).filter { !excluded.contains($0.id) }.sorted {
+        let models = (catalog ?? []).filter { !excluded.contains($0.id) }.sorted {
             (maxScores[$0.id] ?? -.infinity) > (maxScores[$1.id] ?? -.infinity)
         }
-    }
-
-    var pricingModels: [CatalogModel] {
-        let antigravityByPrice = Self.antigravityModels.sorted {
-            (rate(for: $0.id)?.output ?? -.infinity) > (rate(for: $1.id)?.output ?? -.infinity)
+        // Rank distinct versions within each family, independently of scores and catalog order.
+        let candidates = models.map { (model: $0, release: Self.modelFamilyVersion($0.id)) }
+        let versions = Dictionary(grouping: candidates.compactMap(\.release), by: \.family)
+            .mapValues { Set($0.map(\.version)).sorted { $1.lexicographicallyPrecedes($0) } }
+        var current: [CatalogModel] = []
+        var previous: [CatalogModel] = []
+        for (model, release) in candidates {
+            let rank = release.flatMap { versions[$0.family]?.firstIndex(of: $0.version) } ?? 0
+            if rank == 0 { current.append(model) }
+            if rank == 1 { previous.append(model) }
         }
-        return latestCodexModelsByMaxScore + antigravityByPrice
-    }
-
-    private var supersededModelIDs: Set<String> {
-        let models = catalog ?? []
-        let versions = models.compactMap { Self.modelFamilyVersion($0.id) }
-        return Set(models.filter { model in
-            guard let candidate = Self.modelFamilyVersion(model.id) else { return false }
-            return versions.contains { other in
-                other.family == candidate.family
-                    && candidate.version.lexicographicallyPrecedes(other.version)
-            }
-        }.map(\.id))
-    }
-
-    var aaModels: [CatalogModel] {
-        latestCodexModelsByMaxScore + Self.antigravityModels
+        return (current + antigravity).map { ModelRow(model: $0, isPreviousVersion: false) }
+            + previous.map { ModelRow(model: $0, isPreviousVersion: true) }
     }
 
     private static func modelFamilyVersion(_ id: String) -> (family: String, version: [Int])? {
@@ -223,7 +266,7 @@ struct CodexModelConfiguration: Codable {
             .split(separator: "/").last.map { $0.lowercased() }
     }
 
-    private static func isID(_ value: String) -> Bool {
+    static func isID(_ value: String) -> Bool {
         value.range(of: #"^[a-z0-9][a-z0-9.-]*$"#, options: .regularExpression) != nil
     }
 

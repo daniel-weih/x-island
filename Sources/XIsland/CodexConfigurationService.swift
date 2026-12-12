@@ -6,7 +6,7 @@ final class CodexConfigurationService: ObservableObject {
     @Published private(set) var configuration: CodexModelConfiguration?
     @Published private(set) var isRefreshing = false
     @Published private(set) var error: String?
-    enum AAUpdateIssue { case retained, incomplete }
+    enum AAUpdateIssue: Equatable { case retained, incomplete(models: [String]) }
     @Published private(set) var aaOnlyIssue: AAUpdateIssue?
     enum Storage { case readWrite, readOnly, inMemory }
     let fileURL: URL
@@ -181,7 +181,7 @@ final class CodexConfigurationService: ObservableObject {
                 if failures.isEmpty { aaOnlyIssue = .retained }
                 failures.append(aaFailure)
             } else if let issues = aa?.issues, !issues.isEmpty {
-                if failures.isEmpty { aaOnlyIssue = .incomplete }
+                if failures.isEmpty { aaOnlyIssue = .incomplete(models: issues.map(\.model)) }
                 failures.append(contentsOf: issues.map(\.description))
             }
             error = failures.isEmpty ? nil : failures.joined(separator: "\n")
