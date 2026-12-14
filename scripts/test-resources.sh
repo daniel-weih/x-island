@@ -10,6 +10,7 @@ swiftc \
     -module-cache-path "$ROOT_DIR/.build/test-module-cache" \
     -parse-as-library \
     "$ROOT_DIR/Sources/XIsland/AppResources.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandQuotaProvider.swift" \
     "$ROOT_DIR/Sources/XIsland/CodexModelConfiguration.swift" \
     "$ROOT_DIR/Sources/XIsland/TaskSoundPlayer.swift" \
     "$ROOT_DIR/Sources/XIsland/CompletionSoundOutputVolume.swift" \

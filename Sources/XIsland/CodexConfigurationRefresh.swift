@@ -5,11 +5,6 @@ enum CodexConfigurationRefresh {
     static let openAIPricingURL = URL(string: "https://developers.openai.com/api/docs/pricing")!
     static let geminiPricingURL = URL(string: "https://aistudio.google.com/docs/pricing")!
 
-    struct PricingPages {
-        var openAI: String
-        var gemini: String
-    }
-
     enum RefreshError: LocalizedError {
         case invalidSource, invalidCatalog, invalidAA
         var errorDescription: String? {
@@ -19,12 +14,6 @@ enum CodexConfigurationRefresh {
             case .invalidAA: return "AA 评分不可用，已保留上次数据。 / AA scores unavailable; previous data retained."
             }
         }
-    }
-
-    static func fetchPricing() async throws -> PricingPages {
-        async let openAI = fetchPage(openAIPricingURL.appendingPathExtension("md"))
-        async let gemini = fetchPage(geminiPricingURL.appendingPathExtension("md"))
-        return try await PricingPages(openAI: openAI, gemini: gemini)
     }
 
     static func fetchPage(_ url: URL) async throws -> String {
@@ -40,16 +29,10 @@ enum CodexConfigurationRefresh {
         return text
     }
 
-    static func applyingPricing(_ pages: PricingPages, to original: CodexModelConfiguration,
-                                now: Date = Date()) throws -> CodexModelConfiguration {
+    static func applyingRates(_ prices: [String: CodexModelConfiguration.Rate], to original: CodexModelConfiguration,
+                              now: Date, complete: Bool) throws -> CodexModelConfiguration {
         let date = ISO8601DateFormatter().string(from: now).prefix(10).description
         var result = original.retainingCodexModels()
-        let geminiIDs = Set(CodexModelConfiguration.antigravityModels.map(\.id))
-        let openAIIDs = Set(result.models.map(\.id) + (result.knownCodexModelIDs ?? [])).subtracting(geminiIDs)
-        var prices = try openAIPrices(pages.openAI, matching: openAIIDs)
-        for id in geminiIDs {
-            prices[id] = try geminiPrice(pages.gemini, modelID: id)
-        }
         result.revision = max(original.revision, date)
         for (id, rate) in prices.sorted(by: { $0.key < $1.key }) {
             let model = CodexModelConfiguration.Model(id: id, verifiedOn: date, rate: rate)
@@ -57,11 +40,11 @@ enum CodexConfigurationRefresh {
             else { result.models.append(model) }
         }
         // Retired models keep their historical reference rates.
-        result.pricingUpdatedAt = now
+        if complete { result.pricingUpdatedAt = now }
         return try CodexModelConfiguration.decode(JSONEncoder().encode(result))
     }
 
-    private static func openAIPrices(_ text: String, matching modelIDs: Set<String>) throws -> [String: CodexModelConfiguration.Rate] {
+    static func openAIPrices(_ text: String, matching modelIDs: Set<String>) throws -> [String: CodexModelConfiguration.Rate] {
         // Standard has separate short/long columns for flagship models and one rate for older models.
         guard text.contains("Prices per 1M tokens."),
               let standard = captures(#"(?ms)^### Standard pricing data[ \t]*\R(.*?)(?=^#{1,3} |\z)"#, text).first?.first
@@ -96,20 +79,45 @@ enum CodexConfigurationRefresh {
         return prices
     }
 
-    private static func geminiPrice(_ text: String, modelID: String) throws -> CodexModelConfiguration.Rate {
+    static func geminiPrice(_ text: String, modelID: String) throws -> CodexModelConfiguration.Rate {
         let id = NSRegularExpression.escapedPattern(for: modelID)
-        guard let section = captures(#"(?ms)^## [^\r\n]+\{% id="\#(id)" %\}[ \t]*\R(.*?)(?=^## |\z)"#, text).first?.first,
-              let standard = captures(#"(?s)\{% tab title="Standard" %\}(.*?)\{% /tab %\}"#, section).first?.first,
-              let table = captures(#"(?s)\{% table %\}(.*?)\{% /table %\}"#, standard).first?.first
-        else { throw RefreshError.invalidSource }
-        let rows = table.split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .split(separator: "---")
-            .map { row in row.filter { $0.hasPrefix("* ") }.map { String($0.dropFirst(2)) } }
+        let sections = captures(#"(?ms)^## [^\r\n]+(?:\{% id="\#(id)" %\}|\{#\#(id)\})[ \t]*\R(.*?)(?=^## |\z)"#, text)
+        guard sections.count == 1, let section = sections.first?.first else { throw RefreshError.invalidSource }
+        let rows: [[String]]
+        if let standard = captures(#"(?s)\{% tab title="Standard" %\}(.*?)\{% /tab %\}"#, section).first?.first,
+           let table = captures(#"(?s)\{% table %\}(.*?)\{% /table %\}"#, standard).first?.first {
+            rows = table.split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .split(separator: "---")
+                .map { row in row.filter { $0.hasPrefix("* ") }.map { String($0.dropFirst(2)) } }
+        } else {
+            // The newer Markdown uses a standalone tier title followed by an HTML table.
+            let tables = captures(#"(?ms)^Standard[ \t]*\R\s*(<table>.*?</table>)"#, section)
+            guard tables.count == 1, let table = tables.first?.first, !table.contains("<!"),
+                  let document = try? XMLDocument(xmlString: table, options: .nodeLoadExternalEntitiesNever),
+                  let entries = try? document.nodes(forXPath: "/table/thead/tr | /table/tbody/tr") else {
+                throw RefreshError.invalidSource
+            }
+            rows = try entries.map { row in
+                try (row.children ?? []).filter { $0.kind == .element }.map { cell in
+                    guard cell.name == "th" || cell.name == "td", let text = cell.stringValue else {
+                        throw RefreshError.invalidSource
+                    }
+                    return text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
         func paidPrice(_ label: String) -> Double? {
             let matches = rows.filter { $0.first == label }
             guard matches.count == 1, matches[0].count == 3 else { return nil }
-            return usdPrice(matches[0][2])
+            let value = matches[0][2]
+            if label == "Context caching price" {
+                let lines = value.split(whereSeparator: \.isNewline)
+                if lines.count == 2, lines[1].hasPrefix("Implicit caching only") {
+                    return usdPrice(lines[0].trimmingCharacters(in: .whitespaces))
+                }
+            }
+            return usdPrice(value)
         }
         guard rows.first == ["Feature", "Free Tier", "Paid Tier, per 1M tokens in USD"],
               let input = paidPrice("Input price"), let output = paidPrice("Output price (including thinking tokens)"),

@@ -7,16 +7,10 @@ enum IslandPage: String, Equatable {
     var isModelInformationPage: Bool { self == .modelInformation }
 }
 
-enum IslandQuotaProvider: String, CaseIterable {
-    case codex, antigravity, kimi
+enum IslandSettingsMenu {
+    case quotas, display, refreshModel, refreshInterval
 
-    var label: String {
-        switch self {
-        case .codex: return "Codex"
-        case .antigravity: return "Antigravity"
-        case .kimi: return "Kimi Code"
-        }
-    }
+    var isRefreshMenu: Bool { self == .refreshInterval || self == .refreshModel }
 }
 
 struct IslandCLISelection<Provider: Hashable> {
@@ -58,7 +52,10 @@ final class IslandNavigation: ObservableObject {
     private static let compactQuotaProvidersKey = "xIsland.compactQuotaProviders"
     private static let enabledCLIProvidersKey = "xIsland.enabledCLIProviders"
 
-    @Published private(set) var page: IslandPage
+    @Published private(set) var page: IslandPage {
+        didSet { if page != .islandSettings, settingsMenu != nil { settingsMenu = nil } }
+    }
+    @Published var settingsMenu: IslandSettingsMenu?
     @Published private(set) var isActivityChartExpanded: Bool
     @Published private(set) var hiddenQuotaProviders: Set<IslandQuotaProvider>
     @Published private(set) var compactQuotaSelection: Set<IslandQuotaProvider>?
@@ -196,6 +193,10 @@ final class IslandNavigation: ObservableObject {
     }
 
     func back() {
+        if settingsMenu != nil {
+            settingsMenu = nil
+            return
+        }
         switch page {
         case .modelInformation: page = returnPage
         default: page = .dashboard

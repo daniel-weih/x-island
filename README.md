@@ -8,11 +8,13 @@ Codex account details, usage, and the thread index come from read-only endpoints
 
 ## Automatic model data updates
 
-Open **Model scores & prices** in the island. The app reads standard USD API prices from OpenAI and Google, the local Codex `model/list` catalog, and Artificial Analysis (AA) scores without calling a model. In island settings, you can choose a refresh interval from 1 to 365 days or select **Refresh now**. The app checks at launch, on wake, and once a minute while running. A failed scheduled refresh starts the next configured interval, which survives a restart. An early manual refresh starts a new interval on success and preserves the existing schedule on failure.
+In **x-island settings → Scores & prices**, open the model picker and choose **Codex, Antigravity, or Kimi Code**. Each tab lets you follow that CLI’s current local default or select a specific model. New configurations follow Codex. Existing selections and refresh intervals are preserved. Selecting a row saves the choice in x-island.
 
-The writable configuration in `~/Library/Application Support/x-island/CodexConfiguration.json` stores the model catalog, official rates, AA scores, and the refresh schedule. Model availability comes from the account’s Codex catalog. Bundled rates provide defaults on first launch and fill gaps on upgrade. Failed refreshes retain the last valid data.
+**Both manual and scheduled refreshes use the selected provider’s quota.** The model identifies standard API price fields and Artificial Analysis (AA) reasoning levels. The comparison table includes the Codex catalog and bundled Gemini models. It hides the `persistent` and `ultra` columns while keeping their scores in the cache.
 
-The former reset-announcement analysis feature has been removed. The dashboard still displays the account API’s next reset time and available reset credits; configuration updates do not create analysis threads.
+`~/Library/Application Support/x-island/CodexConfiguration.json` stores the provider, model selection, catalog, official rates, AA scores and refresh schedule. Bundled rates provide defaults on first launch and fill gaps on upgrade. Failed refreshes retain the last valid data without switching providers.
+
+Click **Every 7d** to choose a preset or enter 1–365 days. Check the next refresh time and click **Save**. Saving a shorter interval that is already due triggers a refresh immediately. The app checks at launch, on wake, and once a minute while running. Scheduled attempts start the next interval even on failure, and the schedule survives a restart. An early manual refresh resets the interval on success and preserves the schedule on failure.
 
 ## Interface Preview
 
@@ -131,11 +133,13 @@ Run the offline checks for resources, installation, parsing, screenshots, config
 ./scripts/test.sh
 ```
 
-Configuration checks use offline fixtures by default. The following command checks current official pricing, the signed-in Codex catalog, and live AA scores. It exits with an error if fetching or parsing fails. An unlisted model or an explicitly null score is a valid AA result.
+Configuration checks use offline fixtures by default. The following command checks official pricing, the signed-in Codex catalog and live AA scores. **It uses the selected provider’s quota.** It writes to a temporary configuration and exits with an error if fetching, inference or validation fails.
 
 ```bash
 ./scripts/test-configuration.sh --live
 ```
+
+Append `--refresh-provider codex`, `--refresh-provider antigravity` or `--refresh-provider kimi` to use the corresponding CLI’s default. Add `--refresh-model <ID-or-alias>` to specify a model for this test.
 
 Real DMG ejection and desktop application launch checks run separately in a desktop session:
 
@@ -188,7 +192,9 @@ The app launches a local `codex app-server` child process over stdio. After `ini
 - `account/usage/read`
 - `thread/list`
 
-Configuration refresh reads pricing from `developers.openai.com` and `aistudio.google.com`, and model scores from `artificialanalysis.ai`. It uses a separate, short-lived local App Server connection for paginated `model/list` requests. It closes that connection after the refresh and never starts model inference.
+The local Codex App Server supplies the comparison catalog via `model/list` and the Codex default via `config/read`. The picker reads `model/list`, `agy models` or `kimi provider list --json`. Only model aliases and titles are extracted from the Kimi response in memory. Antigravity and Kimi Code can refresh the cached catalog and bundled Gemini models even when the Codex catalog is unavailable.
+
+The app downloads public data from `developers.openai.com`, `aistudio.google.com` and `artificialanalysis.ai`. It passes relevant price excerpts, model IDs and candidate AA rows to the selected CLI in a private temporary directory. Codex runs via `codex exec --ephemeral`. Antigravity and Kimi Code run non-interactively and may keep local session records. Model overrides apply to a single invocation. The app validates the selected fields and reasoning levels, reads numbers directly from the sources and retains prior data for failed entries when the index version matches.
 
 All business-data calls are read-only. To obtain the Codex App profile name and avatar, x-island temporarily requests the current token from the local App Server through `getAuthStatus`, then calls the `/wham/profiles/me` endpoint used by the Codex App. The network session uses an ephemeral configuration with no cookies or disk cache; after a 401 response, the token is refreshed and the request is retried at most once. This Profile endpoint is not a public contract. If it fails, the UI falls back to **Codex User** and an initial-letter placeholder without reading the local account name or system avatar, and limits, usage, and thread status remain unaffected.
 

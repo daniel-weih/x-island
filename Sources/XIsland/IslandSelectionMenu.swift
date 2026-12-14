@@ -1,6 +1,55 @@
 import SwiftUI
 
-/// Display picker appearance, including open and hover states.
+extension Binding where Value == IslandSettingsMenu? {
+    func presents(_ menu: IslandSettingsMenu) -> Binding<Bool> {
+        Binding<Bool>(
+            get: { wrappedValue == menu },
+            set: { show in
+                if show { wrappedValue = menu }
+                else if wrappedValue == menu { wrappedValue = nil }
+            }
+        )
+    }
+}
+
+/// All four settings menus open above their buttons.
+struct IslandPickerButton<Menu: View>: View {
+    let title: String
+    let systemImage: String?
+    let theme: IslandColorTheme
+    let width: CGFloat
+    @Binding var isPresented: Bool
+    @ViewBuilder let menu: () -> Menu
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.12)) { isPresented.toggle() }
+        } label: {
+            IslandPickerLabel(title: title, systemImage: systemImage, theme: theme,
+                              isPresented: isPresented, isHovered: isHovered)
+                .frame(width: width)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.08)) { isHovered = hovering }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if isPresented {
+                menu()
+                    .minimumScaleFactor(1)
+                    .onExitCommand { isPresented = false }
+                    .offset(y: -IslandSelectionMenuStyle.buttonHeight - IslandSelectionMenuStyle.gap)
+                    // A fading-out menu can still receive a click meant for the next picker.
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+            }
+        }
+        .zIndex(isPresented ? 1 : 0)
+    }
+}
+
+/// Settings picker appearance, including open and hover states.
 struct IslandPickerSurface: ViewModifier {
     let theme: IslandColorTheme
     let isActive: Bool
@@ -21,7 +70,7 @@ struct IslandPickerSurface: ViewModifier {
 
 struct IslandPickerLabel: View {
     let title: String
-    let systemImage: String
+    let systemImage: String?
     let theme: IslandColorTheme
     let isPresented: Bool
     var isHovered = false
@@ -29,30 +78,40 @@ struct IslandPickerLabel: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: systemImage)
-                .font(.system(size: 10.5, weight: .semibold))
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
             Text(title)
                 .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                 .lineLimit(1)
+                .allowsTightening(true)
                 .truncationMode(.tail)
-            Spacer(minLength: 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: isPresented ? "chevron.up" : "chevron.down")
                 .font(.system(size: 7, weight: .bold))
                 .opacity(0.58)
         }
         .foregroundStyle(theme.accent.opacity(isActive ? 0.90 : 0.72))
         .padding(.horizontal, 7)
-        .frame(height: 28)
+        .frame(height: IslandSelectionMenuStyle.buttonHeight)
         .modifier(IslandPickerSurface(theme: theme, isActive: isActive))
     }
 }
 
-/// Keeps the display picker menu opaque and consistent with the selected theme.
+/// Keeps a selection menu opaque and consistent with the selected theme.
 struct IslandSelectionMenuStyle: ViewModifier {
+    static let buttonHeight: CGFloat = 28
+    static let gap: CGFloat = 3
+    static let width: CGFloat = 266
     static let rowHeight: CGFloat = 24
     static let spacing: CGFloat = 1
     static let inset: CGFloat = 3
     @Environment(\.displayScale) private var displayScale
+
+    static func listHeight(rows: Int) -> CGFloat {
+        CGFloat(rows) * rowHeight + CGFloat(max(0, rows - 1)) * spacing
+    }
 
     func body(content: Content) -> some View {
         content
@@ -60,10 +119,12 @@ struct IslandSelectionMenuStyle: ViewModifier {
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(Color(red: 0.025, green: 0.028, blue: 0.036))
+                    .onTapGesture { } // Keep clicks on menu padding within the menu.
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(.white.opacity(0.11), lineWidth: 1 / max(1, displayScale))
+                    .allowsHitTesting(false)
             )
             .shadow(color: .black.opacity(0.62), radius: 5, y: 2)
     }

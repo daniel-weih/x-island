@@ -11,6 +11,8 @@ export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$OUTPUT_DIR/ModuleCac
 swiftc -sdk "$RUNTIME_SDK" -parse-as-library \
     "$ROOT_DIR/Sources/XIsland/CodexModels.swift" \
     "$ROOT_DIR/Sources/XIsland/AppResources.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandQuotaProvider.swift" \
+    "$ROOT_DIR/Sources/XIsland/TokenConsumptionActivity.swift" \
     "$ROOT_DIR/Sources/XIsland/CodexModelConfiguration.swift" \
     "$ROOT_DIR/Sources/XIsland/IslandLanguage.swift" \
     "$ROOT_DIR/Sources/XIsland/IslandNavigation.swift" \

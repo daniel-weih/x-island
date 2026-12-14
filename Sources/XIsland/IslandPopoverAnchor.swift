@@ -12,9 +12,12 @@ struct IslandPopoverAnchor<Content: View>: NSViewRepresentable {
 
     func updateNSView(_ view: NSView, context: Context) {
         context.coordinator.parent = self
+        // Read the binding during SwiftUI's update so a toggle invalidates this
+        // representable even when the button label itself never changes.
+        let requested = isPresented
         // Defer presentation until SwiftUI has attached and laid out the anchor.
         DispatchQueue.main.async { [weak view, weak coordinator = context.coordinator] in
-            guard let view, let coordinator else { return }
+            guard let view, let coordinator, coordinator.parent.isPresented == requested else { return }
             coordinator.updatePresentation(from: view)
         }
     }

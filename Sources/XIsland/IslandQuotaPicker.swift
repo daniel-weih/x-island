@@ -5,18 +5,14 @@ struct IslandQuotaPicker: View {
     @Binding var isPresented: Bool
     let language: IslandInterfaceLanguage
     let theme: IslandColorTheme
-    @State private var isHovered = false
 
     private let controlWidth: CGFloat = 50
-    private let menuWidth: CGFloat = 266
 
     var body: some View {
         let count = navigation.enabledProviders.count
         let title = language.text("订阅额度显示", "Subscription quotas")
         let summary = language.text("已启用 \(count) 个", "\(count) enabled")
-        Button {
-            withAnimation(.easeOut(duration: 0.12)) { isPresented.toggle() }
-        } label: {
+        HStack(spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "gauge.with.dots.needle.50percent")
                     .font(.system(size: IslandTypography.body, weight: .semibold))
@@ -28,27 +24,27 @@ struct IslandQuotaPicker: View {
                     .font(.system(size: IslandTypography.body, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(1)
-                Spacer(minLength: 8)
-                IslandPickerLabel(
-                    title: summary, systemImage: "checkmark.circle", theme: theme,
-                    isPresented: isPresented, isHovered: isHovered
-                )
-                .frame(width: 116)
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 9)
-            .frame(height: IslandLayout.settingsRowHeight)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .accessibilityLabel(title)
-        .accessibilityValue(summary)
-        .accessibilityIdentifier("subscription-quota-picker")
-        .overlay(alignment: .bottomTrailing) {
-            if isPresented {
+            .allowsHitTesting(false)
+
+            IslandPickerButton(title: summary, systemImage: "checkmark.circle", theme: theme, width: 116,
+                               isPresented: $isPresented) {
                 menu
-                    .offset(x: -9, y: -34)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
+            }
+            .accessibilityLabel(title)
+            .accessibilityValue(summary)
+            .accessibilityIdentifier("subscription-quota-picker")
+        }
+        .padding(.horizontal, 9)
+        .frame(height: IslandLayout.settingsRowHeight)
+        .background {
+            // Keep the full-row shortcut when closed. With a menu open, only
+            // the picker itself switches menus and the rest dismisses it.
+            if navigation.settingsMenu == nil && !isPresented {
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.12)) { isPresented = true } }
+                    .accessibilityHidden(true)
             }
         }
     }
@@ -75,15 +71,10 @@ struct IslandQuotaPicker: View {
                     }
                 }
             }
-            .frame(height: listHeight)
+            .frame(height: IslandSelectionMenuStyle.listHeight(rows: min(4, IslandQuotaProvider.allCases.count)))
         }
-        .frame(width: menuWidth)
+        .frame(width: IslandSelectionMenuStyle.width)
         .modifier(IslandSelectionMenuStyle())
-    }
-
-    private var listHeight: CGFloat {
-        let count = CGFloat(min(4, IslandQuotaProvider.allCases.count))
-        return count * IslandSelectionMenuStyle.rowHeight + max(0, count - 1) * IslandSelectionMenuStyle.spacing
     }
 
     private func option(_ provider: IslandQuotaProvider) -> some View {

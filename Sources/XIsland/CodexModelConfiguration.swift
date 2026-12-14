@@ -1,5 +1,18 @@
 import Foundation
 
+struct RefreshTarget: Equatable, Sendable {
+    var provider: IslandQuotaProvider = .codex
+    var model: String? = nil
+
+    var isValid: Bool {
+        guard let model else { return true }
+        // CLI aliases can have a provider prefix. Comparison IDs have a narrower grammar.
+        guard model.utf8.count <= 192,
+              model.range(of: #"\A[A-Za-z0-9][A-Za-z0-9._:/+-]*\z"#, options: .regularExpression) != nil else { return false }
+        return provider != .codex || CodexModelConfiguration.isID(model)
+    }
+}
+
 /// Bundled and cached model pricing, catalog and scores.
 struct CodexModelConfiguration: Codable {
     static let resourceName = "ModelTokenPrices"
@@ -32,6 +45,15 @@ struct CodexModelConfiguration: Codable {
     var catalogUpdatedAt: Date? = nil
     var pricingUpdatedAt: Date? = nil
     var updateIntervalDays: Int? = nil
+    var refreshProvider: IslandQuotaProvider? = nil
+    var refreshModel: String? = nil
+    var refreshModelName: String? = nil
+
+    // Existing files store just a Codex model ID, or omit it to follow the default.
+    var refreshTarget: RefreshTarget {
+        RefreshTarget(provider: refreshProvider ?? .codex, model: refreshModel)
+    }
+
     var refreshIntervalStartedAt: Date? = nil
     var aaScores: [AAScore]? = nil
     var aaIndexVersion: String? = nil
@@ -136,6 +158,7 @@ struct CodexModelConfiguration: Codable {
               !card.sources.isEmpty,
               card.sources.allSatisfy({ URL(string: $0)?.scheme == "https" && URL(string: $0)?.host != nil }),
               (card.updateIntervalDays.map { (1...365).contains($0) } ?? true),
+              card.refreshTarget.isValid,
               (card.catalog.map(Self.hasValidCatalogEntries) ?? true),
               (card.knownCodexModelIDs.map { Set($0).count == $0.count && $0.allSatisfy(Self.isID) } ?? true),
               (card.aaIndexVersion.map { $0.range(of: versionPattern, options: .regularExpression) != nil } ?? true),
@@ -189,7 +212,7 @@ struct CodexModelConfiguration: Codable {
         let ids = Set(rows.map(\.id))
         let scores = (aaScores ?? []).filter { ids.contains($0.model) }
         return AAScore.orderedEfforts(in: scores, including: rows.flatMap(\.model.reasoningEfforts), descending: true)
-            .filter { $0 != "ultra" }
+            .filter { $0 != "ultra" && $0 != "persistent" }
     }
 
     var pricingModels: [ModelRow] {

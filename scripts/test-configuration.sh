@@ -9,6 +9,7 @@ export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$OUTPUT_DIR/ModuleCac
 swiftc -sdk "$RUNTIME_SDK" -parse-as-library \
     "$ROOT_DIR/Sources/XIsland/CodexModels.swift" \
     "$ROOT_DIR/Sources/XIsland/AppResources.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandQuotaProvider.swift" \
     "$ROOT_DIR/Sources/XIsland/CodexModelConfiguration.swift" \
     "$ROOT_DIR/Sources/XIsland/CodexExecutableLocator.swift" \
     "$ROOT_DIR/Sources/XIsland/CodexAppServerClient.swift" \
@@ -19,8 +20,15 @@ swiftc -sdk "$RUNTIME_SDK" -parse-as-library \
     "$ROOT_DIR/Sources/XIsland/CodexArtificialAnalysis.swift" \
     "$ROOT_DIR/Sources/XIsland/IslandIdentity.swift" \
     "$ROOT_DIR/Sources/XIsland/IslandDataMigration.swift" \
+    "$ROOT_DIR/Sources/XIsland/AgyUsageReader.swift" \
+    "$ROOT_DIR/Sources/XIsland/KimiQuotaReader.swift" \
+    "$ROOT_DIR/Sources/XIsland/RefreshCLI.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexRefreshInference.swift" \
+    "$ROOT_DIR/Sources/XIsland/CodexModelRefresh.swift" \
     "$ROOT_DIR/Sources/XIsland/CodexConfigurationService.swift" \
     "$ROOT_DIR/Sources/XIsland/IslandNavigation.swift" \
+    "$ROOT_DIR/Tests/ConfigurationChecks/Fixtures.swift" \
+    "$ROOT_DIR/Tests/ConfigurationChecks/ModelRefreshChecks.swift" \
     "$ROOT_DIR/Tests/ConfigurationChecks/main.swift" \
     -o "$OUTPUT_DIR/ConfigurationChecks"
 

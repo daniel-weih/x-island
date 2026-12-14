@@ -20,14 +20,12 @@ enum IslandLayout {
     static let threadTokenColumnWidth: CGFloat = 46
     static let threadTrailingColumnWidth: CGFloat = 70
     static let compactThreadTrailingColumnWidth: CGFloat = 46
-    static let compactTokenEffectWidth: CGFloat = 9.5
     static let headerActionButtonSize: CGFloat = 28
     static let headerActionSpacing: CGFloat = 4
     static let headerTooltipCursorGap: CGFloat = 4
     static let headerTooltipTopGap: CGFloat = 2
     static let recentConversationsHeight = conversationRowHeight
         * CGFloat(CodexDisplayPolicy.recentThreadLimit)
-    static let accountRowHeight: CGFloat = 80
     static let accountIdentityWidth: CGFloat = 178
     static let accountAvatarSize: CGFloat = 44
     static let activityChartHeaderHeight: CGFloat = 28
@@ -35,32 +33,30 @@ enum IslandLayout {
     static let activityChartAxisHeight: CGFloat = 17
     static let activityChartVerticalInset: CGFloat = 1
     static let expandedSeparatorHeight: CGFloat = 1
-    static let expandedBottomPadding: CGFloat = 14
+    static let expandedBottomPadding: CGFloat = 8
     static let settingsHeaderHeight: CGFloat = 18
     static let settingsTopPadding: CGFloat = 8
     static let settingsBottomPadding: CGFloat = 13
     static let settingsRowHeight: CGFloat = 46
     static let settingsRowSpacing: CGFloat = 6
 
+    private static let settingsBodyHeight = expandedSeparatorHeight + settingsTopPadding + settingsHeaderHeight
+        + 6 * (settingsRowHeight + settingsRowSpacing) + settingsBottomPadding
+    private static let dashboardFixedHeight = activityChartHeaderHeight + activityChartVerticalInset * 2
+        + recentConversationsHeight + expandedSeparatorHeight * 2 + expandedBottomPadding
+
+    static func accountRowHeight(for quotaCount: Int) -> CGFloat {
+        // Keep all three accounts aligned with settings, even while toggling the chart.
+        guard quotaCount == IslandNavigation.enabledProviderLimit else { return 80 }
+        return (settingsBodyHeight - dashboardFixedHeight) / CGFloat(quotaCount) - expandedSeparatorHeight
+    }
+
     static func expandedBodyHeight(
-        for page: IslandPage, isActivityChartExpanded: Bool, quotaCount: Int = IslandQuotaProvider.allCases.count,
-        modelRowCount: Int = 0
+        for page: IslandPage, isActivityChartExpanded: Bool, quotaCount: Int = IslandQuotaProvider.allCases.count
     ) -> CGFloat {
-        guard page == .dashboard else {
-            let rowCount: CGFloat = 6
-            let settingsHeight = expandedSeparatorHeight + settingsTopPadding + settingsHeaderHeight
-                + rowCount * (settingsRowHeight + settingsRowSpacing) + settingsBottomPadding
-            guard page.isModelInformationPage else { return settingsHeight }
-            // Both grids show the same models. Reserve room for their headings, dividers and insets.
-            let headingsAndInsets: CGFloat = 160
-            let rowHeightWithSpacing: CGFloat = 16
-            return max(settingsHeight, headingsAndInsets + 2 * CGFloat(modelRowCount) * rowHeightWithSpacing)
-        }
-        let chartHeader = activityChartHeaderHeight + activityChartVerticalInset * 2
-        let chartPlot = activityChartPlotHeight + activityChartAxisHeight
-        let chart = chartHeader + (isActivityChartExpanded ? chartPlot : 0)
-        return (accountRowHeight + expandedSeparatorHeight) * CGFloat(quotaCount)
-            + chart + recentConversationsHeight + expandedSeparatorHeight * 2 + expandedBottomPadding
+        guard page == .dashboard else { return settingsBodyHeight }
+        let accounts = (accountRowHeight(for: quotaCount) + expandedSeparatorHeight) * CGFloat(quotaCount)
+        return dashboardFixedHeight + accounts + (isActivityChartExpanded ? activityChartPlotHeight + activityChartAxisHeight : 0)
     }
 
     static func compactWidth(forNotchWidth notchWidth: CGFloat, quotaCount: Int = IslandNavigation.compactQuotaLimit) -> CGFloat {
@@ -138,10 +134,6 @@ private struct IslandStatusAnimationsEnabledKey: EnvironmentKey {
     static let defaultValue = true
 }
 
-private struct IslandTokenConsumptionEffectEnabledKey: EnvironmentKey {
-    static let defaultValue = true
-}
-
 private struct IslandContextPointerKey: EnvironmentKey {
     static let defaultValue: CGPoint? = nil
 }
@@ -158,11 +150,6 @@ private extension EnvironmentValues {
     var islandStatusAnimationsEnabled: Bool {
         get { self[IslandStatusAnimationsEnabledKey.self] }
         set { self[IslandStatusAnimationsEnabledKey.self] = newValue }
-    }
-
-    var islandTokenConsumptionEffectEnabled: Bool {
-        get { self[IslandTokenConsumptionEffectEnabledKey.self] }
-        set { self[IslandTokenConsumptionEffectEnabledKey.self] = newValue }
     }
 
     var islandContextPointer: CGPoint? {
@@ -404,6 +391,8 @@ struct IslandView: View {
     @State private var kimiSnapshot = KimiActivitySnapshot()
     @State private var kimiPollingStartedAt: Date?
     @State private var kimiCompletionFeedback = KimiCompletionFeedback()
+    @State private var tokenActivity = TokenConsumptionActivity()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cachedLoginShellPATH: String?
     @State private var hasProbedLoginShellPATH = false
     @Environment(\.displayScale) private var displayScale
@@ -584,10 +573,6 @@ struct IslandView: View {
                 \.islandStatusAnimationsEnabled,
                 usesTimelineUpdates && statusAnimationsEnabled
             )
-            .environment(
-                \.islandTokenConsumptionEffectEnabled,
-                usesTimelineUpdates && tokenConsumptionEffectEnabled
-            )
             .environment(\.islandInterfaceLanguage, interfaceLanguage)
             .environment(\.islandColorTheme, selectedColorTheme)
             .environment(\.islandContextPointer, contextPointer)
@@ -607,6 +592,8 @@ struct IslandView: View {
                 value: viewModel.isExpanded
             )
         }
+        .onAppear { tokenActivity.update(tokenSamples) }
+        .onChange(of: tokenSamples) { tokenActivity.update($0) }
         .onChange(of: viewModel.isExpanded) { expanded in
             if !expanded {
                 activePopover = nil
@@ -1052,22 +1039,18 @@ struct IslandView: View {
                 .monospacedDigit()
                 .foregroundStyle(.white.opacity(0.92))
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .offset(y: 0.5)
 
             if showsTokenConsumption {
-                let codexEnabled = navigation.isProviderEnabled(.codex)
-                Spacer(minLength: 0)
-
                 CompactTokenBlackHole(
-                    trigger: codexEnabled ? viewModel.tokenConsumptionGeneration : 0,
-                    tokenCount: codexEnabled ? viewModel.snapshot.todayThreadTokens : nil,
-                    hasRunningSession: codexEnabled && viewModel.snapshot.hasRunningSession,
+                    playback: tokenActivity.playback(),
                     previewPhase: initialTokenConsumptionPhase
                 )
-                .frame(
-                    width: IslandLayout.compactTokenEffectWidth,
-                    height: 8
-                )
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .frame(height: 8)
+                .padding(.leading, 4)
+                .layoutPriority(-1)
                 .offset(y: 0.5)
             }
         }
@@ -1149,11 +1132,19 @@ struct IslandView: View {
                     )
             }
         }
-        .padding(.bottom, navigation.page == .islandSettings ? IslandLayout.settingsBottomPadding : IslandLayout.expandedBottomPadding)
+        .padding(.bottom, bottomPadding)
         .animation(
             usesTimelineUpdates ? .easeOut(duration: 0.18) : nil,
             value: navigation.page
         )
+    }
+
+    private var bottomPadding: CGFloat {
+        switch navigation.page {
+        case .islandSettings: return IslandLayout.settingsBottomPadding
+        case .modelInformation: return 0
+        case .dashboard: return IslandLayout.expandedBottomPadding
+        }
     }
 
     private var dashboardContent: some View {
@@ -1671,10 +1662,39 @@ struct IslandView: View {
         }
     }
 
+    private func isRunning(_ provider: IslandQuotaProvider) -> Bool {
+        switch provider {
+        case .codex: return viewModel.snapshot.hasRunningSession
+        case .antigravity: return !agySessions.isEmpty
+        case .kimi: return kimiSessions.contains { $0.state == .running || $0.state == .waitingForInput }
+        }
+    }
+
     private var hasRunningSession: Bool {
-        (navigation.isProviderEnabled(.codex) && viewModel.snapshot.hasRunningSession)
-            || (navigation.isProviderEnabled(.antigravity) && !agySessions.isEmpty)
-            || (navigation.isProviderEnabled(.kimi) && kimiSessions.contains { $0.state == .running || $0.state == .waitingForInput })
+        navigation.enabledProviders.contains(where: isRunning)
+    }
+
+    private var tokenSamples: [IslandQuotaProvider: TokenConsumptionActivity.Sample] {
+        guard usesTimelineUpdates, tokenConsumptionEffectEnabled, !reduceMotion else { return [:] }
+        let today = CodexUsageTimeline.calendar().startOfDay(for: Date())
+        var samples: [IslandQuotaProvider: TokenConsumptionActivity.Sample] = [:]
+        for provider in navigation.enabledProviders {
+            let tokens: Int64
+            switch provider {
+            case .codex:
+                guard viewModel.todayTokenDayStart == today, let count = viewModel.snapshot.todayThreadTokens else { continue }
+                tokens = count
+            case .antigravity:
+                guard let usage = agyLocalUsage.today, usage.start == today else { continue }
+                tokens = usage.counts.totalTokens
+            case .kimi:
+                guard kimiLocalUsage.todayDayStart == today else { continue }
+                // A completed scan with no usage records establishes a zero baseline.
+                tokens = kimiLocalUsage.todayTokens ?? 0
+            }
+            samples[provider] = .init(dayStart: today, tokens: tokens, isRunning: isRunning(provider))
+        }
+        return samples
     }
 
     private var sessionActivityColor: Color {
@@ -1880,8 +1900,6 @@ private struct IslandSettingsPanel: View {
     @Environment(\.islandInterfaceLanguage) private var language
     @Environment(\.islandColorTheme) private var theme
     @State private var showsCompletionVolume = false
-    @State private var showsQuotaPicker = false
-    @State private var showsDisplayPicker = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: IslandLayout.settingsRowSpacing) {
@@ -1902,6 +1920,7 @@ private struct IslandSettingsPanel: View {
                     .foregroundStyle(.white.opacity(0.26))
             }
             .frame(height: IslandLayout.settingsHeaderHeight)
+            .allowsHitTesting(false)
 
             LazyVGrid(
                 columns: [
@@ -1954,6 +1973,7 @@ private struct IslandSettingsPanel: View {
                 )
                 .disabled(!launchAtLoginState.allowsChanges)
             }
+            .allowsHitTesting(navigation.settingsMenu == nil)
 
             quotaVisibilityRow
                 .zIndex(isQuotaPickerPresented ? 2 : 0)
@@ -1968,6 +1988,7 @@ private struct IslandSettingsPanel: View {
                         .foregroundStyle(theme.accent.opacity(0.72))
                 }
                 .frame(width: 30, height: 30)
+                .allowsHitTesting(false)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(language.text("语言", "Language"))
@@ -1979,30 +2000,26 @@ private struct IslandSettingsPanel: View {
                         .foregroundStyle(.white.opacity(0.28))
                         .lineLimit(1)
                 }
+                .allowsHitTesting(false)
 
                 Spacer(minLength: 4)
 
                 IslandLanguagePicker(selection: $languagePreference)
                     .layoutPriority(2)
+                    .allowsHitTesting(navigation.settingsMenu == nil)
 
                 IslandDisplayPicker(
                     selection: displaySelection,
-                    isPresented: Binding(
-                        get: { showsDisplayPicker },
-                        set: { presented in
-                            showsDisplayPicker = presented
-                            if presented { showsQuotaPicker = false }
-                        }
-                    ),
+                    isPresented: $navigation.settingsMenu.presents(.display),
                     previewPresentation: previewDisplayPickerPresentation
                 )
                 .layoutPriority(1)
-
             }
             .padding(.horizontal, 9)
             .frame(maxWidth: .infinity)
             .frame(height: IslandLayout.settingsRowHeight)
-            .background { settingsCardBackground.overlay(settingsCardBorder) }
+            .background { settingsCardBackground.overlay(settingsCardBorder).allowsHitTesting(false) }
+            .zIndex((previewDisplayPickerPresentation ?? (navigation.settingsMenu == .display)) ? 2 : 0)
 
             HStack(spacing: 8) {
                 ZStack {
@@ -2063,36 +2080,44 @@ private struct IslandSettingsPanel: View {
             .padding(.horizontal, 9)
             .frame(height: IslandLayout.settingsRowHeight)
             .background { settingsCardBackground.overlay(settingsCardBorder) }
+            .allowsHitTesting(navigation.settingsMenu == nil)
 
             CodexConfigurationUpdateCard(
                 service: configurationService,
                 language: language,
-                theme: theme
+                theme: theme,
+                activeMenu: $navigation.settingsMenu
             )
+            .zIndex(navigation.settingsMenu?.isRefreshMenu == true ? 2 : 0)
         }
         .padding(.horizontal, IslandLayout.contentHorizontalInset)
         .padding(.top, IslandLayout.settingsTopPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            // Dismiss in one click without changing a switch under the menu.
+            // Other picker buttons stay available for switching directly.
+            if navigation.settingsMenu != nil {
+                Button { navigation.settingsMenu = nil } label: {
+                    Color.clear.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .accessibilityHidden(true)
+            }
+        }
     }
 
     private var isQuotaPickerPresented: Bool {
-        previewQuotaPickerPresentation ?? showsQuotaPicker
+        previewQuotaPickerPresentation ?? (navigation.settingsMenu == .quotas)
     }
 
     private var quotaVisibilityRow: some View {
         IslandQuotaPicker(
             navigation: navigation,
-            isPresented: Binding(
-                get: { isQuotaPickerPresented },
-                set: { presented in
-                    guard previewQuotaPickerPresentation == nil else { return }
-                    showsQuotaPicker = presented
-                    if presented { showsDisplayPicker = false }
-                }
-            ),
+            isPresented: previewQuotaPickerPresentation.map { .constant($0) } ?? $navigation.settingsMenu.presents(.quotas),
             language: language, theme: theme
         )
-        .background { settingsCardBackground.overlay(settingsCardBorder) }
+        .background { settingsCardBackground.overlay(settingsCardBorder).allowsHitTesting(false) }
     }
 
     private var completionVolumeButton: some View {
@@ -2100,6 +2125,7 @@ private struct IslandSettingsPanel: View {
         let label = language.text("音量上限 \(percent)", "Volume limit \(percent)")
         let help = language.text("调整完成音效音量", "Adjust completion sound volume")
         return Button {
+            navigation.settingsMenu = nil
             showsCompletionVolume.toggle()
         } label: {
             HStack(spacing: 4) {
@@ -2277,81 +2303,19 @@ private struct CompletionSoundVolumePopover: View {
 }
 
 private struct IslandDisplayPicker: View {
-    private static let width: CGFloat = 116
     @ObservedObject var selection: IslandDisplaySelectionModel
-
     @Environment(\.islandInterfaceLanguage) private var language
     @Environment(\.islandColorTheme) private var theme
-    @State private var isHovered = false
-    @Binding private var isPresented: Bool
-    private let previewPresentation: Bool?
-
-    init(
-        selection: IslandDisplaySelectionModel,
-        isPresented: Binding<Bool>,
-        previewPresentation: Bool? = nil
-    ) {
-        self.selection = selection
-        _isPresented = isPresented
-        self.previewPresentation = previewPresentation
-    }
+    @Binding var isPresented: Bool
+    var previewPresentation: Bool?
 
     var body: some View {
-        ZStack {
-            Button {
-                guard previewPresentation == nil else { return }
-                withAnimation(.easeOut(duration: 0.12)) {
-                    isPresented.toggle()
-                }
-            } label: {
-                pickerLabel
-            }
-            .buttonStyle(.plain)
-            .help(
-                language.text(
-                    "选择灵动岛显示位置",
-                    "Choose which display hosts x-island"
-                )
-            )
-            .accessibilityLabel(
-                language.text(
-                    "灵动岛显示位置：\(selectedLabel)",
-                    "x-island display: \(selectedLabel)"
-                )
-            )
+        IslandPickerButton(title: selectedLabel, systemImage: "display", theme: theme, width: 116,
+                           isPresented: previewPresentation.map { .constant($0) } ?? $isPresented) {
+            displayMenu
         }
-        .frame(width: Self.width, height: 28)
-        .overlay(alignment: .bottomTrailing) {
-            if isMenuPresented {
-                displayMenu
-                    .offset(y: -24)
-                    .transition(
-                        previewPresentation == nil
-                            ? .opacity.combined(
-                                with: .scale(
-                                    scale: 0.96,
-                                    anchor: .bottomTrailing
-                                )
-                            )
-                            : .identity
-                    )
-                    .zIndex(1)
-            }
-        }
-        .zIndex(isMenuPresented ? 20 : 0)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.08)) {
-                isHovered = hovering
-            }
-        }
-    }
-
-    private var pickerLabel: some View {
-        IslandPickerLabel(
-            title: selectedLabel, systemImage: "display", theme: theme,
-            isPresented: isMenuPresented, isHovered: isHovered
-        )
-        .frame(width: Self.width)
+        .help(language.text("选择灵动岛显示位置", "Choose which display hosts x-island"))
+        .accessibilityLabel(language.text("灵动岛显示位置：\(selectedLabel)", "x-island display: \(selectedLabel)"))
     }
 
     private var displayMenu: some View {
@@ -2376,6 +2340,7 @@ private struct IslandDisplayPicker: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!choice.isAvailable)
+                .help(optionLabel(for: choice))
                 .accessibilityLabel(optionLabel(for: choice))
                 .accessibilityAddTraits(
                     choice.target == selection.preference ? .isSelected : []
@@ -2395,10 +2360,6 @@ private struct IslandDisplayPicker: View {
             return language.text("自动选屏", "Auto")
         }
         return optionLabel(for: selected)
-    }
-
-    private var isMenuPresented: Bool {
-        previewPresentation ?? isPresented
     }
 
     private func optionLabel(for choice: IslandDisplayChoice) -> String {
@@ -3150,116 +3111,53 @@ private struct ThreadProviderLogo: View {
 }
 
 private struct CompactTokenBlackHole: View {
-    let trigger: UInt64
-    let tokenCount: Int64?
-    let hasRunningSession: Bool
+    let playback: TokenConsumptionActivity.Playback
     let previewPhase: Double?
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.islandTokenConsumptionEffectEnabled) private var animationsEnabled
-    @State private var isActive = false
-    @State private var animationStartedAt = Date()
-    @State private var stopTask: Task<Void, Never>?
-    @State private var previousTokenCount: Int64?
+    @State private var startedAt: Date?
 
     var body: some View {
-        Group {
+        ZStack {
             if let previewPhase {
-                TokenBlackHoleFrame(phase: previewPhase)
-            } else if isActive, animationsEnabled, !reduceMotion {
+                TokenBlackHoleFrame(elapsed: 0, previewPhase: previewPhase)
+            } else if let startedAt, playback != .stopped {
                 TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
-                    let elapsed = max(
-                        0,
-                        context.date.timeIntervalSince(animationStartedAt)
-                    )
-                    TokenBlackHoleFrame(
-                        phase: (elapsed / 0.72).truncatingRemainder(
-                            dividingBy: 1
-                        )
-                    )
+                    TokenBlackHoleFrame(elapsed: max(0, context.date.timeIntervalSince(startedAt)))
                 }
             } else {
                 Color.clear
             }
         }
-        .onAppear {
-            previousTokenCount = tokenCount
-        }
-        .onChange(of: trigger) { _ in
-            handleTrigger()
-        }
-        .onChange(of: tokenCount) { newValue in
-            defer { previousTokenCount = newValue }
-            guard previewPhase == nil else { return }
-            let decreased: Bool
-            if let previousTokenCount, let newValue {
-                decreased = newValue < previousTokenCount
-            } else {
-                decreased = false
-            }
-            if newValue == nil || decreased {
-                deactivate()
-            }
-        }
-        .onChange(of: hasRunningSession) { isRunning in
-            if isRunning, isActive {
-                stopTask?.cancel()
-                stopTask = nil
-            } else if !isRunning, stopTask == nil {
-                deactivate()
-            }
-        }
-        .onDisappear {
-            deactivate()
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func handleTrigger() {
-        guard previewPhase == nil,
-              animationsEnabled,
-              !reduceMotion else {
-            return
-        }
-
-        if !isActive {
-            animationStartedAt = Date()
-            isActive = true
-        }
-
-        stopTask?.cancel()
-        stopTask = nil
-        guard !hasRunningSession else { return }
-
-        // A final token update can land just after the task completes. Keep a
-        // short visible acknowledgement in that case; active tasks otherwise
-        // animate continuously until their running state clears.
-        stopTask = Task { @MainActor in
-            do {
-                try await Task.sleep(nanoseconds: 1_600_000_000)
-            } catch {
+        .task(id: playback) {
+            guard playback != .stopped else {
+                startedAt = nil
                 return
             }
-            guard !Task.isCancelled else { return }
-            isActive = false
-            stopTask = nil
+            if startedAt == nil { startedAt = Date() }
+            if case .until(let deadline) = playback {
+                do {
+                    try await Task.sleep(until: deadline, clock: .continuous)
+                } catch { return }
+                startedAt = nil
+            }
         }
-    }
-
-    private func deactivate() {
-        stopTask?.cancel()
-        stopTask = nil
-        isActive = false
+        .accessibilityHidden(true)
     }
 }
 
 private struct TokenBlackHoleFrame: View {
-    let phase: Double
+    let elapsed: TimeInterval
+    var previewPhase: Double?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.islandColorTheme) private var theme
 
     var body: some View {
         Canvas { context, size in
+            guard size.width >= 4 else { return }
+            // Give longer trails more particles and more travel time so the flow
+            // stays legible at 24 fps as the compact island grows.
+            let particleCount = min(9, max(3, Int((size.width / 6).rounded())))
+            let duration = max(0.72, Double(particleCount) * 0.16)
+            let phase = previewPhase ?? (elapsed / duration).truncatingRemainder(dividingBy: 1)
             let accent = theme.accent
             let pixel = 1 / max(displayScale, 1)
             let center = CGPoint(
@@ -3288,8 +3186,8 @@ private struct TokenBlackHoleFrame: View {
                 )
             }
 
-            for index in 0 ..< 3 {
-                let particlePhase = (phase + Double(index) / 3)
+            for index in 0 ..< particleCount {
+                let particlePhase = (phase + Double(index) / Double(particleCount))
                     .truncatingRemainder(dividingBy: 1)
                 // Time-reverse the original inward trajectory: particles now
                 // emerge from the notch, expand, and travel toward today's
@@ -3973,7 +3871,6 @@ struct AccountSummaryRow<Avatar: View, Quota: View>: View {
             quota
         }
         .padding(.horizontal, IslandLayout.contentHorizontalInset)
-        .frame(height: IslandLayout.accountRowHeight)
     }
 }
 
@@ -4085,11 +3982,14 @@ private struct AccountActivityCard: View {
     var body: some View {
         VStack(spacing: 0) {
             ForEach(quotaProviders, id: \.self) { provider in
-                switch provider {
-                case .codex: codexAccountRow
-                case .antigravity: GeminiAccountRow(state: agyUsage, language: language)
-                case .kimi: KimiQuotaRow(state: kimiQuota, language: language)
+                Group {
+                    switch provider {
+                    case .codex: codexAccountRow
+                    case .antigravity: GeminiAccountRow(state: agyUsage, language: language)
+                    case .kimi: KimiQuotaRow(state: kimiQuota, language: language)
+                    }
                 }
+                .frame(height: IslandLayout.accountRowHeight(for: quotaProviders.count))
                 Hairline()
                     .padding(.horizontal, IslandLayout.contentHorizontalInset)
             }
@@ -4642,7 +4542,7 @@ struct AccountQuotaWindow: View {
     var body: some View {
         let color = quotaRemainingColor(fraction.map { $0 * 100 }, unavailableColor: .clear)
         let percent = fraction?.formatted(.percent.precision(.fractionLength(0...1)).rounded(rule: rounding)) ?? "—"
-        return VStack(alignment: .leading, spacing: compact ? 2 : 4) {
+        return VStack(alignment: .leading, spacing: compact ? 1 : 4) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(title)
                     .font(.system(size: compact ? 10.5 : IslandTypography.body, weight: .semibold, design: .rounded))
@@ -4703,8 +4603,7 @@ private struct QuotaMetric: View {
             }
         }
         .padding(.leading, IslandLayout.metricCenterGutter)
-        .padding(.vertical, showsMultipleWindows ? 2 : 5)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
     private func summaryLine(showsResetTime: Bool) -> some View {
@@ -5043,7 +4942,7 @@ private struct Hairline: View {
     var body: some View {
         Rectangle()
             .fill(Color.white.opacity(0.07))
-            .frame(height: 1)
+            .frame(height: IslandLayout.expandedSeparatorHeight)
     }
 }
 

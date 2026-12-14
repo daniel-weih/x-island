@@ -20,9 +20,20 @@ struct ConfigurationChecks {
         navigation.toggleModelInformation()
         precondition(navigation.page == .dashboard)
         navigation.navigate(to: .islandSettings)
+        for menu in [IslandSettingsMenu.refreshModel, .refreshInterval, .quotas, .display] {
+            navigation.settingsMenu = menu
+            navigation.back()
+            precondition(navigation.page == .islandSettings && navigation.settingsMenu == nil)
+        }
+        navigation.settingsMenu = .refreshInterval
         navigation.toggleModelInformation()
+        precondition(navigation.settingsMenu == nil)
         navigation.back()
         precondition(navigation.page == .islandSettings)
+        navigation.settingsMenu = .refreshModel
+        navigation.reset()
+        precondition(navigation.page == .dashboard && navigation.settingsMenu == nil)
+        navigation.navigate(to: .islandSettings)
         navigation.toggleModelInformation()
         navigation.reset()
         navigation.toggleModelInformation()
@@ -84,6 +95,22 @@ struct ConfigurationChecks {
         precondition(activeIndex.version == newSample.version && activeIndex.scores == newSample.scores)
         let terraPage = currentFixture.replacingOccurrences(of: "gpt-6-1-sol", with: "gpt-6-1-terra")
             .replacingOccurrences(of: "GPT-6.1 Sol", with: "GPT-6.1 Terra")
+        // A selection of effort rows omits the previous releases in the comparison table.
+        let featured = #"<script>self.__next_f.push([1,"1:[{\"name\":\"Artificial Analysis Intelligence Index v5.0.2\",\"shortName\":\"Artificial Analysis Intelligence Index\"},{\"initialModels\":[{\"name\":\"GPT-6.1 Sol (Max)\",\"creator\":{\"slug\":\"openai\"},\"releaseDate\":\"2026-09-29\",\"release\":{\"slug\":\"gpt-6-1-sol\",\"name\":\"GPT-6.1 Sol\"}}]}]\n"])</script>"#
+        let sitemap = """
+        <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+          <url><loc>https://artificialanalysis.ai/models/gpt-6-1-terra</loc></url>
+          <url><loc>https://artificialanalysis.ai/models/gpt-fixture-special</loc></url>
+          <url><loc>https://example.org/models/gpt-fixture</loc></url>
+        </urlset>
+        """
+        let discovered = try await fetchSample(featured, pages: [
+            solPath: currentFixture, "/sitemap.xml": sitemap, "/models/gpt-6-1-terra": terraPage
+        ])
+        try discovered.requireComplete()
+        precondition(discovered.scores.map(\.model) == ["gpt-6.1-sol", "gpt-6.1-terra"])
+        let noMap = try await fetchSample(featured, pages: [solPath: currentFixture])
+        precondition(noMap.scores == newSample.scores && noMap.issues.contains { $0.model == "gpt-6.1-terra" })
         let twoReleases = nextPage + terraPage
         let mixed = try await fetchSample(twoReleases, pages: [solPath: nextPage, "/models/gpt-6-1-terra": terraPage])
         precondition(mixed.version == "v5.0.10" && mixed.scores.map(\.model) == ["gpt-6.1-sol"])
@@ -221,6 +248,32 @@ struct ConfigurationChecks {
         precondition(updated.rate(for: "gemini-4-neon") == .init(input: 3, cachedInput: 0.15, output: 15))
         precondition(updated.rate(for: "gemini-4-carbon") == .init(input: 4, cachedInput: 0.20, output: 20))
         precondition(updated.rate(for: "gemini-4-hydrogen") == .init(input: 1.50, cachedInput: 0.075, output: 7.50))
+        let newGoogle = """
+        ## Gemini 4 Neon {#gemini-4-neon}
+
+        Standard
+
+        <table><thead><tr><th>Feature</th><th>Free Tier</th><th>Paid Tier, per 1M tokens in USD</th></tr></thead>
+        <tbody>
+        <tr><th>Input price</th><th>Not available</th><th>$4.25</th></tr>
+        <tr><td>Output price (including thinking tokens)</td><td>Not available</td><td>$16.00</td></tr>
+        <tr><td>Context caching price</td><td>Not available</td><td>$0.15
+        Implicit caching only (explicit caching is not supported).</td></tr>
+        </tbody></table>
+        """
+        let otherSections = String(fixture.gemini[fixture.gemini.range(of: "## Gemini 4 Carbon")!.lowerBound...])
+        func withGoogleTable(_ table: String) throws -> CodexModelConfiguration {
+            try CodexConfigurationRefresh.applyingPricing(
+                .init(openAI: fixture.openAI, gemini: table + "\n\n" + otherSections), to: base, now: now)
+        }
+        let parsedHTML = try withGoogleTable(newGoogle)
+        precondition(parsedHTML.rate(for: "gemini-4-neon") == .init(input: 4.25, cachedInput: 0.15, output: 16))
+        for invalid in [newGoogle.replacingOccurrences(of: "Standard", with: "Batch"),
+                        newGoogle.replacingOccurrences(of: "1M tokens in USD", with: "1K tokens in USD"),
+                        newGoogle.replacingOccurrences(of: "$0.15", with: "missing")] {
+            do { _ = try withGoogleTable(invalid); fatalError("Invalid Gemini pricing accepted") }
+            catch {}
+        }
         var repricedGemini = fixture
         repricedGemini.gemini = fixture.gemini.replacingOccurrences(of: "$7.50", with: "$25.00")
         let repriced = try CodexConfigurationRefresh.applyingPricing(repricedGemini, to: updated, now: now)
@@ -464,7 +517,7 @@ struct ConfigurationChecks {
         pricingPage = missingTokenRateCell
         service.updateNow()
         try await wait(service)
-        precondition(requests == 3 && service.error == CodexConfigurationRefresh.RefreshError.invalidSource.localizedDescription)
+        precondition(requests == 3 && service.error?.contains("Unverified prices") == true)
         let afterInvalidTable = try CodexModelConfiguration.decode(Data(contentsOf: file))
         precondition(afterInvalidTable.pricingUpdatedAt == persisted.pricingUpdatedAt)
         precondition(afterInvalidTable.models == persisted.models)
@@ -493,9 +546,13 @@ struct ConfigurationChecks {
         let resumed = scheduledService()
         resumed.start()
         precondition(!resumed.isRefreshing && scheduledRequests == 1 && resumed.nextUpdate == earlyRefresh.nextUpdate)
-        resumed.setIntervalDays(14)
+        // Browsing a draft interval previews the due date without saving or calling a model.
         let due = now.addingTimeInterval(14 * 86400)
-        precondition(resumed.nextUpdate == due)
+        precondition(resumed.nextUpdate(afterDays: 14) == due)
+        precondition(resumed.nextUpdate(afterDays: 365) == now.addingTimeInterval(365 * 86400))
+        precondition(resumed.intervalDays == 7 && resumed.nextUpdate == earlyRefresh.nextUpdate && scheduledRequests == 1)
+        resumed.setIntervalDays(14)
+        precondition(resumed.nextUpdate == due && scheduledService().intervalDays == 14)
         scheduleClock = due.addingTimeInterval(-1)
         resumed.checkIfDue()
         precondition(!resumed.isRefreshing && scheduledRequests == 1)
@@ -604,6 +661,7 @@ struct ConfigurationChecks {
         precondition(!blocked.isRefreshing && blocked.nextUpdate == now.addingTimeInterval(7 * 86400))
         let untouched = try String(contentsOf: file, encoding: .utf8)
         precondition(untouched == "invalid")
+        try await checkModelRefresh(root: root, folder: folder, base: base, fixture: fixture)
         let checkAllSources = CommandLine.arguments.contains("--live")
         if CommandLine.arguments.contains("--live-catalog") {
             let models = try await CodexConfigurationRefresh.listModels()
@@ -623,7 +681,7 @@ struct ConfigurationChecks {
             }
         }
         if checkAllSources {
-            try await checkLive(base)
+            try await checkLive(folder: folder)
         }
         print("Configuration checks passed")
     }
@@ -644,6 +702,9 @@ struct ConfigurationChecks {
             try snapshot.requireComplete()
             let updated = try snapshot.applying(to: configuration, at: Date())
             precondition(updated.aaScores?.map(\.effort) == ["max", effort])
+            let shown = updated.visibleAAEfforts(for: updated.aaModels.filter { $0.id == model.id })
+            precondition(shown.contains("max") && !shown.contains("persistent"))
+            if effort == "future-2" { precondition(shown.contains(effort)) }
             precondition(updated.aaScores?.map(\.score) == [64.0301395661311, 62.9643205480681])
         }
         let field = #"\"effort\":{\"slug\":\"persistent\",\"level\":70},"#
@@ -677,9 +738,9 @@ struct ConfigurationChecks {
         configuration.catalog = [.init(id: model.id, displayName: model.displayName,
             reasoningEfforts: ["high", "medium", "ultra", "persistent", "test-z"], serviceTiers: [])]
         for (metadata, expected) in [
-            (#"{\"slug\":\"Test-A\",\"level\":35}"#, ["persistent", "max", "high", "test-a", "medium", "test-z"]),
-            (#"{\"slug\":\"test-a\"}"#, ["persistent", "max", "high", "medium", "test-a", "test-z"]),
-            (#"{\"slug\":\"test-a\",\"level\":80}"#, ["test-a", "persistent", "max", "high", "medium", "test-z"])
+            (#"{\"slug\":\"Test-A\",\"level\":35}"#, ["max", "high", "test-a", "medium", "test-z"]),
+            (#"{\"slug\":\"test-a\"}"#, ["max", "high", "medium", "test-a", "test-z"]),
+            (#"{\"slug\":\"test-a\",\"level\":80}"#, ["test-a", "max", "high", "medium", "test-z"])
         ] {
             let sample = page.replacingOccurrences(of: field, with: #"\"effort\":"# + metadata + ",")
             let snapshot = try await CodexArtificialAnalysis.fetchScores([model]) { _ in sample }
@@ -689,19 +750,41 @@ struct ConfigurationChecks {
         }
     }
 
-    private static func checkLive(_ base: CodexModelConfiguration) async throws {
-        let text = try await CodexConfigurationRefresh.fetchPricing()
-        let models = try await CodexConfigurationRefresh.listModels()
-        var liveBase = base
-        liveBase.catalog = models
-        let pricing = try CodexConfigurationRefresh.applyingPricing(text, to: liveBase)
-        let snapshot = try await CodexArtificialAnalysis.fetchScores(models)
-        print("Live AA index " + snapshot.version + ", issues: " + String(snapshot.issues.count))
-        try snapshot.requireComplete()
-        let live = try snapshot.applying(to: pricing, at: Date())
-        print("Live AA: \(snapshot.scores.count) effort scores")
+    @MainActor private static func checkLive(folder: URL) async throws {
+        let local = CodexConfigurationService(storage: .readOnly)
+        let file = folder.appendingPathComponent("live.json")
+        let service = CodexConfigurationService(fileURL: file, initialConfiguration: local.configuration)
+        func argument(_ name: String) throws -> String? {
+            guard let index = CommandLine.arguments.firstIndex(of: name) else { return nil }
+            guard CommandLine.arguments.indices.contains(index + 1) else { throw CodexRefreshInference.Failure.invalid }
+            return CommandLine.arguments[index + 1]
+        }
+        let rawProvider = try argument("--refresh-provider")
+        let model = try argument("--refresh-model")
+        if rawProvider != nil || model != nil {
+            guard let provider = IslandQuotaProvider(rawValue: rawProvider ?? "codex") else {
+                throw CodexConfigurationRefresh.RefreshError.invalidCatalog
+            }
+            let options = try await RefreshCLI.models(for: provider)
+            print("Available choices for \(provider.label): \(options.count)")
+            service.setRefreshModel(model, for: provider, options: options)
+            guard service.configuration?.refreshTarget == RefreshTarget(provider: provider, model: model) else {
+                throw CodexConfigurationRefresh.RefreshError.invalidCatalog
+            }
+        }
+        service.updateNow()
+        for _ in 0..<3600 {
+            if !service.isRefreshing { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        defer { service.stop() }
+        if let error = service.error { print(error) }
+        guard !service.isRefreshing, service.error == nil,
+              let live = try? CodexModelConfiguration.decode(Data(contentsOf: file)),
+              let models = live.catalog, let scores = live.aaScores else { throw CodexRefreshInference.Failure.invalid }
+        print("Live AA index \(live.aaIndexVersion ?? "?"), \(scores.count) entries, \(scores.compactMap(\.score).count) numeric")
         for model in models + CodexModelConfiguration.antigravityModels {
-            let entries = snapshot.scores.filter { $0.model == model.id }
+            let entries = scores.filter { $0.model == model.id }
             print(model.id + ": " + entries.map { $0.effort + "=" + ($0.score.map { String(format: "%.1f", $0) } ?? "nil") }.joined(separator: ", "))
         }
         guard live.fastModels.allSatisfy({ models.contains($0) && $0.supportsFast }) else {
@@ -711,8 +794,7 @@ struct ConfigurationChecks {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             try encoder.encode(live).write(to: URL(fileURLWithPath: CommandLine.arguments[outputIndex + 1]), options: .atomic)
         }
-        print("Visible Fast models: " + live.fastModels.map(\.id).joined(separator: ", "))
-        print("Live official pricing: \(live.models.count) rates; local Codex catalog: \(models.count) models; no inference calls")
+        print("Live model refresh: \(live.models.count) rates; \(models.count) Codex models; selector \(live.refreshTarget.provider.label) / \(live.refreshModel ?? "default")")
     }
     @MainActor static func wait(_ service: CodexConfigurationService) async throws {
         for _ in 0..<1000 {

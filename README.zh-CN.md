@@ -8,11 +8,13 @@ Codex 的账户、用量和会话索引来自本机 `codex app-server` 的只读
 
 ## 模型数据自动更新
 
-在岛内打开「模型评分与价格」。应用读取 OpenAI 和 Google 的标准 API 美元价格、本地 Codex `model/list` 目录和 Artificial Analysis（AA）评分，不调用模型。可在设置中选择 1～365 天的更新周期，也可「立即刷新」。应用在启动、唤醒和运行期间每分钟检查是否到期。自动刷新失败后，下次仍按设置的周期执行，重启沿用原计划。提前手动刷新成功会重新计算周期，失败则保留原定日期。
+在「x-island 设置 → 模型评分与价格」中，点击刷新模型按钮，切换 **Codex、Antigravity 或 Kimi Code**。每个平台都可以跟随本机 CLI 当前默认模型，或从该平台的列表里指定一个模型。初次使用跟随 Codex，已有的模型选择和刷新周期会保留。切换标签可浏览模型，点击具体条目后保存到 x-island。
 
-可写配置位于 `~/Library/Application Support/x-island/CodexConfiguration.json`，保存模型目录、官方费率、AA 评分和更新周期。模型名单来自当前账号的 Codex 目录。内置费率提供首次运行的数据，也会在升级时补齐缺失的费率。刷新失败时保留上次有效数据。
+**手动和定时刷新都会消耗所选平台的额度。** 刷新模型负责识别标准 API 价格和 Artificial Analysis（AA）评分档位。比较表显示 Codex 目录中的模型和内置 Gemini 模型，隐藏 `persistent` 和 `ultra` 列，缓存保留对应记录。
 
-旧版定期分析重置公告的功能已移除。主界面仍显示账户接口提供的下次重置时间和可用重置次数；配置自动更新不会创建模型分析会话。
+`~/Library/Application Support/x-island/CodexConfiguration.json` 保存刷新平台、模型选择、目录、官方费率、AA 评分和更新周期。内置费率用于首次运行和升级补缺。刷新失败时保留上次有效数据，应用不会切换到其他平台重试。
+
+点击「每 7 天」可选择常用周期，也可以输入 1～365 天。确认下次刷新时间后点击「保存」。如果缩短周期后已经到期，保存会立即触发一次刷新。应用在启动、唤醒和运行期间每分钟检查是否到期。到期尝试后按原周期继续计时，重启沿用同一计划。提前点击「立即刷新」时，成功后重新计时，失败则保留原计划。
 
 ## 界面预览
 
@@ -131,11 +133,13 @@ CODEX_CLI_PATH=/path/to/codex swift run
 ./scripts/test.sh
 ```
 
-配置检查默认使用离线样例。以下命令通过网络核验官方费率、已登录账号的 Codex 模型目录和 AA 评分。抓取或解析失败时返回非零退出码。官网未收录模型或明确给出空分属于有效结果。
+配置测试默认使用离线样例。以下命令会实际读取官方费率、Codex 目录和 AA 评分，**消耗所选平台的额度**。测试使用临时配置文件，抓取、推理或校验失败时返回非零退出码。
 
 ```bash
 ./scripts/test-configuration.sh --live
 ```
+
+可追加 `--refresh-provider codex`、`--refresh-provider antigravity` 或 `--refresh-provider kimi` 跟随对应 CLI 的默认模型。再追加 `--refresh-model <模型 ID 或别名>` 可为本次测试指定模型。
 
 真实 DMG 弹出和桌面应用启动检查在桌面会话中单独运行：
 
@@ -188,7 +192,9 @@ swift run x-island --render-preview dist/previews
 - `account/usage/read`
 - `thread/list`
 
-配置更新从 `developers.openai.com` 和 `aistudio.google.com` 读取 API 价格，从 `artificialanalysis.ai` 读取模型评分。同时通过独立的短时本机 App Server 连接分页调用 `model/list`。更新结束后关闭该连接，不启动模型推理。
+应用通过本机 Codex App Server 的 `model/list` 获取比较目录，通过 `config/read` 读取 Codex 默认模型。刷新模型列表分别来自 `model/list`、`agy models` 和 `kimi provider list --json`。Kimi 的列表输出仅在内存中提取模型别名和显示名。选择 Antigravity 或 Kimi Code 后，即使 Codex 目录暂不可用，仍可刷新缓存目录及内置 Gemini 模型。
+
+应用从 `developers.openai.com`、`aistudio.google.com` 和 `artificialanalysis.ai` 读取公开资料，将对应的价格片段、模型标识和评分候选行交给所选 CLI。每次提取都在独立临时目录运行，Codex 使用 `codex exec --ephemeral`，Antigravity 和 Kimi Code 使用非交互模式，后两者可能在本机留下会话记录。指定模型仅对本次调用生效。应用校验模型返回的字段和档位，从官网原文读取数值。验证失败的条目保留原值，不同 AA 榜单版本的分数分开处理。
 
 所有业务调用均为只读。为取得 App Profile 昵称和头像，程序通过本地 App Server 的 `getAuthStatus` 临时取得当前 token，然后请求 Codex App 当前使用的 `/wham/profiles/me`；网络会话使用无 Cookie、无磁盘缓存的临时配置，401 时最多刷新 token 并重试一次。该 Profile 路径不是公开契约，失败时自动回退为“Codex 用户”和昵称首字母占位，不会读取本机账户名或系统头像，也不影响额度、用量和会话状态。
 

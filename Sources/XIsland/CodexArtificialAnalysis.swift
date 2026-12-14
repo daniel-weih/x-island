@@ -4,6 +4,8 @@ import CoreFoundation
 /// Reads the public site's serialized page data without executing its JavaScript.
 enum CodexArtificialAnalysis {
     static let modelsURL = URL(string: "https://artificialanalysis.ai/models")!
+    // Not a valid effort slug. An empty answer means the model was uncertain.
+    static let nonEffortLabel = "not_an_effort"
 
     struct ModelIssue: CustomStringConvertible {
         let model: String
@@ -15,7 +17,7 @@ enum CodexArtificialAnalysis {
 
     struct Snapshot {
         let version: String
-        let scores: [CodexModelConfiguration.AAScore]
+        var scores: [CodexModelConfiguration.AAScore]
         var issues: [ModelIssue] = []
 
         func requireComplete() throws {
@@ -41,8 +43,28 @@ enum CodexArtificialAnalysis {
         }
     }
 
-    static func fetchScores(_ models: [CodexModelConfiguration.CatalogModel],
-                            load: (URL) async throws -> String = CodexConfigurationRefresh.fetchPage) async throws -> Snapshot {
+    struct Row {
+        let model: String
+        let source: URL
+        let name: String
+        let slug: String?
+        let level: Int?
+        let score: Double?
+
+        func entry(_ effort: String, version: String) -> CodexModelConfiguration.AAScore {
+            .init(model: model, effort: effort, score: score, version: version,
+                  source: source.absoluteString, effortLevel: level)
+        }
+    }
+
+    struct Evidence {
+        var version: String
+        var rows: [Row] = []
+        var issues: [ModelIssue] = []
+    }
+
+    static func collect(_ models: [CodexModelConfiguration.CatalogModel],
+                        load: (URL) async throws -> String) async throws -> Evidence {
         let catalogIDs = Set(models.map(\.id))
         let requestedModels = models + CodexModelConfiguration.antigravityModels.filter { !catalogIDs.contains($0.id) }
         let index: [[String: Any]]
@@ -57,20 +79,49 @@ enum CodexArtificialAnalysis {
         guard let version = versions.max(by: { $0.compare($1, options: .numeric) == .orderedAscending }) else {
             throw ScoreError.unknownIndexVersion
         }
-        var scores: [CodexModelConfiguration.AAScore] = []
+        var rows: [Row] = []
         var issues: [ModelIssue] = []
-        guard let releases = releaseURLs(in: index, models: requestedModels), releases.count <= 40 else {
-            throw ScoreError.invalidDirectory
+        let releases: [String: URL]
+        if let directory = releaseURLs(in: index, models: requestedModels) {
+            releases = directory
+        } else {
+            // AA's initialModels is a selection of effort rows, not the full catalog.
+            let featured = index.compactMap { $0["initialModels"] as? [[String: Any]] }.flatMap { $0 }
+            let records = featured.compactMap { row -> [String: Any]? in
+                guard var release = row["release"] as? [String: Any] else { return nil }
+                release["creator"] = row["creator"]
+                release["releaseDate"] = row["releaseDate"]
+                return release
+            }
+            // If the landing page changes shape again, the public sitemap is independent.
+            var directory = releaseURLs(in: records, models: requestedModels) ?? [:]
+            let missing = requestedModels.filter { directory[$0.id] == nil }
+            if !missing.isEmpty {
+                do {
+                    let sitemap = try await load(URL(string: "https://artificialanalysis.ai/sitemap.xml")!)
+                    let slugs = try releaseSlugs(in: sitemap)
+                    for model in missing {
+                        let slug = model.id.replacingOccurrences(of: ".", with: "-")
+                        if slugs.contains(slug) { directory[model.id] = modelsURL.appendingPathComponent(slug) }
+                    }
+                } catch {
+                    try Task.checkCancellation()
+                    guard !directory.isEmpty else { throw ScoreError.invalidDirectory }
+                    // Retain same-version scores for models the partial list cannot resolve.
+                    issues += missing.map { ModelIssue(model: $0.id, message: ScoreError.invalidDirectory.localizedDescription) }
+                }
+            }
+            releases = directory
         }
+        guard releases.count <= 40 else { throw ScoreError.invalidDirectory }
         for model in requestedModels {
             try Task.checkCancellation()
             guard let url = releases[model.id] else { continue }
             do {
                 let page = try await load(url)
-                let entries = try parseScores(page, modelID: model.id, source: url)
-                guard let pageVersion = entries.first?.version else { throw ScoreError.invalidModelPage }
+                let (pageVersion, entries) = try candidates(page, modelID: model.id, source: url)
                 if pageVersion == version {
-                    scores += entries
+                    rows += entries
                 } else {
                     issues.append(.init(model: model.id, message: "榜单 / Index " + version + " · 模型页 / Model page " + pageVersion,
                                         versionMismatch: true))
@@ -86,7 +137,7 @@ enum CodexArtificialAnalysis {
                 issues.append(.init(model: model.id, message: reason))
             }
         }
-        return Snapshot(version: version, scores: scores, issues: issues)
+        return Evidence(version: version, rows: rows, issues: issues)
     }
 
     private enum ScoreError: LocalizedError {
@@ -103,6 +154,20 @@ enum CodexArtificialAnalysis {
             case .unconfirmedRollback(let from, let to): return "AA 版本回退待核实 / Unconfirmed AA rollback " + from + " → " + to
             }
         }
+    }
+
+    // Only canonical model links are candidates. The detail page verifies provider, release and index version.
+    private static func releaseSlugs(in sitemap: String) throws -> Set<String> {
+        guard !sitemap.contains("<!"), let document = try? XMLDocument(xmlString: sitemap, options: .nodeLoadExternalEntitiesNever),
+              let root = document.rootElement(), root.name == "urlset" else { throw ScoreError.invalidDirectory }
+        let prefix = modelsURL.absoluteString + "/"
+        let slugs = Set(root.elements(forName: "url").compactMap { entry -> String? in
+            guard let value = entry.elements(forName: "loc").first?.stringValue, value.hasPrefix(prefix) else { return nil }
+            let slug = String(value.dropFirst(prefix.count))
+            return CodexModelConfiguration.isID(slug) ? slug : nil
+        })
+        guard !slugs.isEmpty else { throw ScoreError.invalidDirectory }
+        return slugs
     }
 
     private static func releaseURLs(in objects: [[String: Any]], models: [CodexModelConfiguration.CatalogModel]) -> [String: URL]? {
@@ -135,21 +200,21 @@ enum CodexArtificialAnalysis {
         CodexModelConfiguration.antigravityModels.contains { $0.id == modelID } ? "google" : "openai"
     }
 
-    static func parseScores(_ html: String, modelID: String, source: URL) throws -> [CodexModelConfiguration.AAScore] {
+    static func candidates(_ html: String, modelID: String, source: URL) throws -> (String, [Row]) {
         let objects = try pageObjects(html)
         // A release page has one unversioned intelligenceIndex per effort. Multiple
         // active definitions on that page cannot be safely associated with its scores.
         let versions = indexVersions(in: objects)
         guard versions.count == 1, let version = versions.first else { throw ScoreError.invalidModelPage }
-        var result: [String: CodexModelConfiguration.AAScore] = [:]
+        var result: [Row] = []
         for object in objects {
             guard (object["creator"] as? [String: Any])?["slug"] as? String == creatorSlug(for: modelID),
                   let release = object["release"] as? [String: Any], let releaseName = release["name"] as? String,
                   releaseName.lowercased().replacingOccurrences(of: " ", with: "-") == modelID,
                   release["slug"] as? String == modelID.replacingOccurrences(of: ".", with: "-"),
                   let name = object["name"] as? String,
-                  let rawScore = object["intelligenceIndex"] else { continue }
-            guard let (effort, level) = try parseEffort(object["effort"], name: name, releaseName: releaseName) else { continue }
+                  let rawScore = object["intelligenceIndex"] ?? object["intelligence_index"] else { continue }
+            let metadata = try parseEffort(object["effort"], name: name, releaseName: releaseName)
             let score: Double?
             if rawScore is NSNull { score = nil }
             else {
@@ -159,17 +224,59 @@ enum CodexArtificialAnalysis {
                 }
                 score = number.doubleValue
             }
-            let entry = CodexModelConfiguration.AAScore(model: modelID, effort: effort, score: score,
-                                                        version: version, source: source.absoluteString, effortLevel: level)
-            if let previous = result[effort] {
-                guard previous.score == score else { throw CodexConfigurationRefresh.RefreshError.invalidAA }
-                if level == nil { continue }
-                if let existing = previous.effortLevel, existing != level { throw CodexConfigurationRefresh.RefreshError.invalidAA }
-            }
-            result[effort] = entry
+            result.append(Row(model: modelID, source: source, name: name, slug: metadata?.0,
+                              level: metadata?.1, score: score))
         }
         guard !result.isEmpty else { throw CodexConfigurationRefresh.RefreshError.invalidAA }
-        return CodexModelConfiguration.AAScore.orderedEfforts(in: Array(result.values)).compactMap { result[$0] }
+        return (version, result)
+    }
+
+    // The model assigns each effort, but the actual score always comes from its source row.
+    static func resolve(_ evidence: Evidence, choices: [Int: String],
+                        catalog: [CodexModelConfiguration.CatalogModel]) -> Snapshot {
+        var snapshot = Snapshot(version: evidence.version, scores: [], issues: evidence.issues)
+        let groups = Dictionary(grouping: evidence.rows.indices, by: { evidence.rows[$0].model })
+        for id in groups.keys.sorted() {
+            let allowed = Set((catalog.first { $0.id == id }?.reasoningEfforts ?? [])
+                .map(CodexModelConfiguration.AAScore.normalizedEffort))
+            var scores: [String: CodexModelConfiguration.AAScore] = [:]
+            var valid = true
+            for index in groups[id] ?? [] {
+                let row = evidence.rows[index]
+                guard let choice = choices[index] else { valid = false; break }
+                let effort = CodexModelConfiguration.AAScore.normalizedEffort(choice)
+                if let slug = row.slug {
+                    guard effort == slug else { valid = false; break }
+                } else {
+                    // An unfamiliar display label is usable only with corroborating catalog metadata.
+                    func mentions(_ slug: String) -> Bool {
+                        let pattern = #"(?<![a-z0-9.-])"# + NSRegularExpression.escapedPattern(for: slug) + #"(?![a-z0-9.-])"#
+                        return row.name.lowercased().range(of: pattern, options: .regularExpression) != nil
+                    }
+                    if effort == nonEffortLabel {
+                        let known = allowed.union(CodexModelConfiguration.AAScore.defaultLevels.keys).union(["non-reasoning"])
+                        guard !known.contains(where: mentions) else { valid = false; break }
+                        continue
+                    }
+                    guard allowed.contains(effort), CodexModelConfiguration.isID(effort),
+                          mentions(effort) || (effort == "none" && mentions("non-reasoning")) else {
+                        valid = false; break
+                    }
+                }
+                if let previous = scores[effort] {
+                    guard previous.score == row.score else { valid = false; break }
+                    if row.level == nil { continue }
+                    if let old = previous.effortLevel, old != row.level { valid = false; break }
+                }
+                scores[effort] = row.entry(effort, version: evidence.version)
+            }
+            if !valid || scores.isEmpty {
+                snapshot.issues.append(.init(model: id, message: ScoreError.invalidModelPage.localizedDescription))
+                continue
+            }
+            snapshot.scores += CodexModelConfiguration.AAScore.orderedEfforts(in: Array(scores.values)).compactMap { scores[$0] }
+        }
+        return snapshot
     }
 
     private static func parseEffort(_ raw: Any?, name: String, releaseName: String) throws -> (String, Int?)? {

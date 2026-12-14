@@ -4,7 +4,7 @@ import Foundation
 final class CodexStatusViewModel: ObservableObject {
     @Published private(set) var snapshot: CodexSnapshot
     @Published private(set) var isRefreshing = false
-    @Published private(set) var tokenConsumptionGeneration: UInt64 = 0
+    @Published private(set) var todayTokenDayStart: Date?
     @Published var isExpanded = false
 
     private let client: CodexAppServerClient
@@ -22,8 +22,6 @@ final class CodexStatusViewModel: ObservableObject {
     private var nextDailyThreadDiscoveryAt: Date?
     private var localActivityRolloutPaths: [String] = []
     private var hasDiscoveredLocalActivity = false
-    private var tokenConsumptionHighWater: Int64?
-    private var tokenConsumptionDayStart: Date?
     private var hasStarted = false
     private var isStopped = false
     private static let usageRefreshInterval: TimeInterval = 5 * 60
@@ -105,6 +103,7 @@ final class CodexStatusViewModel: ObservableObject {
         accountGeneration &+= 1
         threadRefreshGeneration &+= 1
         hasStarted = false
+        todayTokenDayStart = nil
         snapshot.connection = .disconnected(nil)
         client.stop()
     }
@@ -308,8 +307,7 @@ final class CodexStatusViewModel: ObservableObject {
         snapshot.todayThreadTokens = nil
         snapshot.hourlyThreadTokens = []
         snapshot.dailyThreadTokens = []
-        tokenConsumptionHighWater = nil
-        tokenConsumptionDayStart = nil
+        todayTokenDayStart = nil
         localActivityRolloutPaths = []
         hasDiscoveredLocalActivity = false
         nextDailyThreadDiscoveryAt = nil
@@ -456,10 +454,6 @@ final class CodexStatusViewModel: ObservableObject {
         let generation = accountGeneration
         let now = clock()
         let dayStart = CodexUsageTimeline.calendar().startOfDay(for: now)
-        if tokenConsumptionDayStart != dayStart {
-            tokenConsumptionDayStart = dayStart
-            tokenConsumptionHighWater = nil
-        }
         if isRefreshDue(nextRefreshAt: nextDailyThreadDiscoveryAt, now: now) {
             let discovered = await Task.detached(priority: .utility) {
                 try? CodexDailyTokenUsageReader.discoverLocalUsageRollouts(
@@ -515,6 +509,9 @@ final class CodexStatusViewModel: ObservableObject {
         guard !Task.isCancelled, generation == accountGeneration else { return }
         if let usage = localActivity.0 {
             let total = usage.todayTokens
+            if todayTokenDayStart != dayStart {
+                todayTokenDayStart = dayStart
+            }
             if total != snapshot.todayThreadTokens {
                 snapshot.todayThreadTokens = total
             }
@@ -524,17 +521,6 @@ final class CodexStatusViewModel: ObservableObject {
             if usage.dailyBuckets != snapshot.dailyThreadTokens {
                 snapshot.dailyThreadTokens = usage.dailyBuckets
             }
-            if CodexDisplayPolicy.shouldAnimateTokenConsumption(
-                previous: tokenConsumptionHighWater,
-                current: total
-            ) {
-                tokenConsumptionGeneration &+= 1
-            }
-            tokenConsumptionHighWater = CodexDisplayPolicy
-                .updatedTokenConsumptionHighWater(
-                    previous: tokenConsumptionHighWater,
-                    current: total
-                )
         }
         let hasRunningSession = recentHasRunningSession || localActivity.1
         if hasRunningSession != snapshot.hasRunningSession {

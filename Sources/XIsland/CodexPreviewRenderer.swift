@@ -954,6 +954,11 @@ enum CodexPreviewRenderer {
                 previewLanguagePreference: language, previewColorTheme: .meituan,
                 activityChartExpanded: false, previewAgyLocalUsage: agyWithoutHistory
             )
+            try renderMatrixPreview(
+                named: "matrix-dashboard-three-quotas-\(language.rawValue).png", snapshot: plusSnapshot,
+                previewLanguagePreference: language, activityChartExpanded: false,
+                previewAgyLocalUsage: agyLocalUsage, previewKimiQuota: monthlyQuota
+            )
         }
         try renderMatrixPreview(
             named: "matrix-dashboard-mixed-recent.png", snapshot: snapshot,
@@ -1006,7 +1011,7 @@ enum CodexPreviewRenderer {
             let updateService = CodexConfigurationService(storage: .inMemory, initialConfiguration: longestInterval)
             let updateURL = directory.appendingPathComponent("x-island-model-update-365-\(language.rawValue).png")
             let updateSize = CGSize(width: 472, height: IslandLayout.settingsRowHeight)
-            try renderHostedView(CodexConfigurationUpdateCard(service: updateService, language: language, theme: .meituan)
+            try renderHostedView(CodexConfigurationUpdateCard(service: updateService, language: language, theme: .meituan, activeMenu: .constant(nil))
                 .frame(width: updateSize.width, height: updateSize.height).background(Color.black),
                 size: updateSize, scale: 2, to: updateURL)
             outputURLs.append(updateURL)
@@ -1227,8 +1232,7 @@ enum CodexPreviewRenderer {
             renderedSize = CGSize(
                 width: size.width,
                 height: IslandLayout.expandedBodyHeight(
-                    for: page, isActivityChartExpanded: activityChartExpanded, quotaCount: navigation.quotaProviders.count,
-                    modelRowCount: configurationService?.configuration?.aaModels.count ?? 0
+                    for: page, isActivityChartExpanded: activityChartExpanded, quotaCount: navigation.quotaProviders.count
                 )
                     + IslandLayout.expandedHeaderHeight(forTopRegionHeight: displayGeometry.topRegionHeight)
             )

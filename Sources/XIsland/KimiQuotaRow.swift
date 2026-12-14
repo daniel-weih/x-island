@@ -95,7 +95,7 @@ struct KimiQuotaRow: View {
     private var quota: some View {
         let windows = KimiQuotaWindow.inDisplayOrder(state.windows)
         if windows.count > 2 {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())], spacing: 4) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())], spacing: 2) {
                 ForEach(windows) { quotaWindow($0, compact: true) }
             }
         } else if !windows.isEmpty {

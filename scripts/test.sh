@@ -21,6 +21,7 @@ swiftc \
     -parse-as-library \
     "$ROOT_DIR/Sources/XIsland/CodexModels.swift" \
     "$ROOT_DIR/Sources/XIsland/AppResources.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandQuotaProvider.swift" \
     "$ROOT_DIR/Sources/XIsland/CodexModelConfiguration.swift" \
     "$ROOT_DIR/Sources/XIsland/IslandLanguage.swift" \
     "$ROOT_DIR/Sources/XIsland/IslandPopoverContent.swift" \

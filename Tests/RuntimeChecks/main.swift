@@ -49,6 +49,7 @@ struct RuntimeChecks {
             checkKimiModelDisplay()
             checkMixedConversationOrder()
             checkCombinedActivityTimeline()
+            checkTokenConsumptionActivity()
             checkUsageChartStyles()
             checkActivityChartPreference()
             checkCLISelectionLimit()
@@ -357,6 +358,60 @@ struct RuntimeChecks {
         expect(UsageChartBarStyle.byProvider([.codex, .antigravity, .kimi])
                == [.codex: .solid, .antigravity: .tinted, .kimi: .outlined],
                "three CLIs use solid, lightly filled, and hollow in display order")
+    }
+
+    private static func checkTokenConsumptionActivity() {
+        let now = ContinuousClock.now
+        let today = Date(timeIntervalSince1970: 1_700_000_000)
+        let tomorrow = today.addingTimeInterval(86_400)
+        func sample(_ tokens: Int64, running: Bool = true) -> TokenConsumptionActivity.Sample {
+            .init(dayStart: today, tokens: tokens, isRunning: running)
+        }
+
+        for provider in IslandQuotaProvider.allCases {
+            var activity = TokenConsumptionActivity()
+            activity.update([provider: sample(100, running: false)], now: now)
+            activity.update([provider: sample(100)], now: now)
+            expect(activity.playback(at: now) == .stopped, "loading totals or starting work alone does not animate")
+            activity.update([provider: sample(101)], now: now)
+            let finish = now.advanced(by: .seconds(5))
+            activity.update([provider: sample(101)], now: finish)
+            expect(activity.playback(at: finish) == .running,
+                   "a consuming CLI keeps the trail running between usage reports")
+            activity.update([provider: sample(101, running: false)], now: finish)
+            expect(activity.playback(at: finish) == .stopped, "completion without new usage stops the trail")
+            activity.update([provider: sample(102, running: false)], now: finish)
+            let deadline = finish.advanced(by: .milliseconds(1600))
+            expect(activity.playback(at: finish) == .until(deadline) && activity.playback(at: deadline) == .stopped,
+                   "a late usage update lasts exactly 1.6 seconds")
+            activity.update([provider: sample(90)], now: deadline)
+            activity.update([provider: sample(102)], now: deadline)
+            expect(activity.playback(at: deadline) == .stopped, "a counter recovering to its old high does not replay")
+            activity.update([provider: sample(103)], now: deadline)
+            expect(activity.playback(at: deadline) == .running, "growth beyond the previous high resumes animation")
+            activity.update([provider: .init(dayStart: tomorrow, tokens: 150, isRunning: true)], now: deadline)
+            expect(activity.playback(at: deadline) == .stopped, "a new day establishes a fresh baseline")
+        }
+
+        var activity = TokenConsumptionActivity()
+        activity.update([.antigravity: sample(40), .kimi: sample(0)], now: now)
+        activity.update([.antigravity: sample(35), .kimi: sample(5)], now: now)
+        expect(activity.playback(at: now) == .running, "Kimi growth counts even when combined usage is unchanged")
+        activity.update([.antigravity: sample(35), .kimi: sample(5, running: false)], now: now)
+        expect(activity.playback(at: now) == .stopped, "another running CLI without growth cannot sustain the trail")
+        activity.update([.antigravity: sample(45), .kimi: sample(6, running: false)], now: now)
+        expect(activity.playback(at: now) == .running, "AGY keeps the trail running over a late Kimi report")
+        let later = now.advanced(by: .seconds(1))
+        activity.update([.kimi: sample(6, running: false)], now: later)
+        expect(activity.playback(at: later) == .until(now.advanced(by: .milliseconds(1600))),
+               "disabling AGY preserves only the remaining Kimi deadline")
+        activity.update([:], now: later)
+        activity.update([.kimi: sample(200)], now: later)
+        expect(activity.playback(at: later) == .stopped, "re-enabling a CLI does not replay usage accrued while disabled")
+        activity.update([.kimi: sample(201), .codex: sample(10)], now: later)
+        activity.update([.kimi: sample(201), .codex: sample(11)], now: later)
+        activity.update([.kimi: sample(201, running: false), .codex: sample(11)], now: later)
+        expect(activity.playback(at: later) == .running, "ending Kimi leaves a concurrently consuming Codex active")
     }
 
     private static func checkActivityChartPreference() {

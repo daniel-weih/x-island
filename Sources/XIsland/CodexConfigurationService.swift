@@ -6,14 +6,14 @@ final class CodexConfigurationService: ObservableObject {
     @Published private(set) var configuration: CodexModelConfiguration?
     @Published private(set) var isRefreshing = false
     @Published private(set) var error: String?
+    @Published private(set) var catalogUnavailable = false
     enum AAUpdateIssue: Equatable { case retained, incomplete(models: [String]) }
     @Published private(set) var aaOnlyIssue: AAUpdateIssue?
     enum Storage { case readWrite, readOnly, inMemory }
     let fileURL: URL
     private let storage: Storage
-    private let fetchPricing: () async throws -> CodexConfigurationRefresh.PricingPages
+    private let refresh: (CodexModelConfiguration) async throws -> CodexModelRefresh.Update
     private let listModels: () async throws -> [CodexModelConfiguration.CatalogModel]
-    private let fetchAA: ([CodexModelConfiguration.CatalogModel]) async throws -> CodexArtificialAnalysis.Snapshot
     private let clock: () -> Date
     private var task: Task<Void, Never>?
     private var timer: Timer?
@@ -24,6 +24,7 @@ final class CodexConfigurationService: ObservableObject {
     nonisolated static var defaultFileURL: URL {
         IslandDataMigration.configurationURL()
     }
+    var refreshTarget: RefreshTarget { configuration?.refreshTarget ?? RefreshTarget() }
     var intervalDays: Int { configuration?.updateIntervalDays ?? 7 }
     private var intervalStart: Date? {
         if let start = pendingIntervalStart ?? configuration?.refreshIntervalStartedAt { return start }
@@ -32,20 +33,21 @@ final class CodexConfigurationService: ObservableObject {
               let aa = configuration?.aaUpdatedAt else { return nil }
         return min(pricing, catalog, aa)
     }
-    var nextUpdate: Date? { intervalStart?.addingTimeInterval(Double(intervalDays) * 86400) }
+    var nextUpdate: Date? { nextUpdate(afterDays: intervalDays) }
+    func nextUpdate(afterDays days: Int) -> Date? {
+        intervalStart?.addingTimeInterval(Double(days) * 86400)
+    }
 
     init(storage: Storage = .readWrite, fileURL: URL = CodexConfigurationService.defaultFileURL,
          initialConfiguration: CodexModelConfiguration? = CodexModelConfiguration.bundled,
-         fetchPricing: @escaping () async throws -> CodexConfigurationRefresh.PricingPages = CodexConfigurationRefresh.fetchPricing,
+         refresh: @escaping (CodexModelConfiguration) async throws -> CodexModelRefresh.Update = { try await CodexModelRefresh.refresh($0) },
          listModels: @escaping () async throws -> [CodexModelConfiguration.CatalogModel] = CodexConfigurationRefresh.listModels,
-         fetchAA: @escaping ([CodexModelConfiguration.CatalogModel]) async throws -> CodexArtificialAnalysis.Snapshot = { try await CodexArtificialAnalysis.fetchScores($0) },
          readModelCache: () -> Data? = CodexConfigurationRefresh.readModelCache,
          clock: @escaping () -> Date = Date.init) {
         self.storage = storage
         self.fileURL = fileURL
-        self.fetchPricing = fetchPricing
+        self.refresh = refresh
         self.listModels = listModels
-        self.fetchAA = fetchAA
         self.clock = clock
         configuration = initialConfiguration
         if storage != .inMemory {
@@ -106,6 +108,20 @@ final class CodexConfigurationService: ObservableObject {
         task?.cancel(); task = nil
         isRefreshing = false
     }
+    func setRefreshModel(_ id: String?, for provider: IslandQuotaProvider = .codex,
+                         options: [RefreshModelOption]? = nil) {
+        let target = RefreshTarget(provider: provider, model: id)
+        guard !isRefreshing, var updated = configuration, target != updated.refreshTarget, target.isValid else { return }
+        let choices = options ?? (provider == .codex ? (updated.catalog ?? []).map(RefreshModelOption.codex) : [])
+        let option = choices.first { $0.id == id }
+        guard id == nil || option != nil else { return }
+        updated.refreshProvider = provider
+        updated.refreshModel = id
+        updated.refreshModelName = provider == .codex ? nil : option?.displayName
+        do { try save(updated) }
+        catch { aaOnlyIssue = nil; self.error = error.localizedDescription }
+    }
+
     func setIntervalDays(_ days: Int) {
         guard (1...365).contains(days), var updated = configuration else { return }
         updated.updateIntervalDays = days
@@ -125,6 +141,7 @@ final class CodexConfigurationService: ObservableObject {
     func updateNow() {
         guard !isRefreshing else { return }
         isRefreshing = true
+        catalogUnavailable = false
         error = nil
         aaOnlyIssue = nil
         let startedAt = clock()
@@ -138,23 +155,29 @@ final class CodexConfigurationService: ObservableObject {
         task = Task { [weak self] in
             guard let self else { return }
             var failures: [String] = []
-            var pricing: CodexConfigurationRefresh.PricingPages?
             var models: [CodexModelConfiguration.CatalogModel]?
+            var result = CodexModelRefresh.Update()
             var aa: CodexArtificialAnalysis.Snapshot?
             var aaFailure: String?
-            // Independent failures must not prevent the other source from refreshing.
-            do { pricing = try await fetchPricing() } catch { failures.append(error.localizedDescription) }
-            guard !Task.isCancelled else { return }
             do { models = try CodexConfigurationRefresh.validatedCatalog(try await listModels()) }
-            catch { failures.append(error.localizedDescription) }
+            catch {
+                guard !Task.isCancelled else { return }
+                // Other CLIs can refresh the saved catalog and bundled Gemini models without Codex.
+                if refreshTarget.provider == .codex { failures.append(error.localizedDescription) }
+                else { catalogUnavailable = true }
+            }
             guard !Task.isCancelled else { return }
-            do {
-                guard let catalog = models ?? configuration?.catalog, !catalog.isEmpty else {
-                    throw CodexConfigurationRefresh.RefreshError.invalidAA
-                }
-                aa = try await fetchAA(catalog)
-            } catch { aaFailure = "AA · " + error.localizedDescription }
+            if var input = configuration {
+                if let models { input.catalog = models }
+                do { result = try await refresh(input) }
+                catch { failures.append(error.localizedDescription) }
+            }
             guard !Task.isCancelled else { return }
+            if !result.priceErrors.isEmpty {
+                failures.append("费率未核实 / Unverified prices · " + result.priceErrors.sorted().joined(separator: ", "))
+            }
+            do { aa = try result.aa?.get() }
+            catch { aaFailure = "AA · " + error.localizedDescription }
             if var updated = configuration {
                 // Read the latest configuration after I/O, so interval edits made in flight survive.
                 if let models {
@@ -164,15 +187,16 @@ final class CodexConfigurationService: ObservableObject {
                     do { updated = try CodexModelConfiguration.decode(JSONEncoder().encode(candidate)) }
                     catch { failures.append(CodexConfigurationRefresh.RefreshError.invalidCatalog.localizedDescription) }
                 }
-                if let pricing {
-                    do { updated = try CodexConfigurationRefresh.applyingPricing(pricing, to: updated, now: clock()) }
+                if !result.rates.isEmpty {
+                    do { updated = try CodexConfigurationRefresh.applyingRates(result.rates, to: updated, now: clock(),
+                                                                              complete: result.priceErrors.isEmpty) }
                     catch { failures.append(error.localizedDescription) }
                 }
                 if let aa {
                     do { updated = try aa.applying(to: updated, at: clock()) }
                     catch { aaFailure = "AA · " + error.localizedDescription }
                 }
-                let complete = failures.isEmpty && aaFailure == nil && aa?.issues.isEmpty == true
+                let complete = !result.rates.isEmpty && failures.isEmpty && aaFailure == nil && aa?.issues.isEmpty == true
                 // Only a successful early manual refresh moves the existing automatic date.
                 do { try save(updated, startingIntervalAt: complete ? startedAt : nil) }
                 catch { failures.append(error.localizedDescription) }

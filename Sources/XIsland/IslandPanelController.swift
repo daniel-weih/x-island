@@ -13,6 +13,15 @@ final class IslandPanel: NSPanel {
 
     override func cancelOperation(_ sender: Any?) { onEscape?() }
 
+    override func keyDown(with event: NSEvent) {
+        // A picker with no focused field leaves the panel as first responder.
+        if allowsKeyboardInput && event.keyCode == 53 {
+            cancelOperation(nil)
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         // NSWindow normally pushes borderless panels below the menu bar's
         // visibleFrame. This panel intentionally occupies the camera/notch area.
@@ -28,7 +37,6 @@ final class IslandPanelController: NSObject {
     )
     private let viewModel: CodexStatusViewModel
     private let navigation: IslandNavigation
-    private var modelRowCount = 0
     private var subscriptions = Set<AnyCancellable>()
     private let displayGeometry = IslandDisplayGeometry()
     private let displaySelection: IslandDisplaySelectionModel
@@ -82,17 +90,6 @@ final class IslandPanelController: NSObject {
         panel.onPopoverDismissed = { [weak self] in
             self?.evaluatePointerPosition(forceHoverUpdate: true)
         }
-        configurationService.$configuration
-            .map { $0?.aaModels.count ?? 0 }
-            .removeDuplicates()
-            .sink { [weak self] count in
-                guard let self else { return }
-                self.modelRowCount = count
-                if self.viewModel.isExpanded && self.navigation.page.isModelInformationPage {
-                    self.reposition(animated: false)
-                }
-            }
-            .store(in: &subscriptions)
         navigation.$page
             .removeDuplicates()
             .dropFirst()
@@ -103,6 +100,15 @@ final class IslandPanelController: NSObject {
                     self.reposition(animated: true)
                     self.updatePageInteraction()
                 }
+            }
+            .store(in: &subscriptions)
+
+        navigation.$settingsMenu
+            .map { $0 != nil }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in self?.updateKeyboardInteraction() }
             }
             .store(in: &subscriptions)
 
@@ -456,11 +462,11 @@ final class IslandPanelController: NSObject {
         if viewModel.isExpanded {
             let height = IslandLayout.expandedBodyHeight(
                 for: navigation.page, isActivityChartExpanded: navigation.isActivityChartExpanded,
-                quotaCount: navigation.quotaProviders.count, modelRowCount: modelRowCount
+                quotaCount: navigation.quotaProviders.count
             ) + IslandLayout.expandedHeaderHeight(forTopRegionHeight: topRegionHeight)
             return NSSize(
                 width: min(IslandLayout.expandedWidth, screen.visibleFrame.width - 24),
-                height: navigation.page.isModelInformationPage ? min(height, screen.visibleFrame.height) : height
+                height: height
             )
         }
 
@@ -488,7 +494,8 @@ final class IslandPanelController: NSObject {
     }
 
     private func updateKeyboardInteraction() {
-        let allowsInput = viewModel.isExpanded && navigation.page.isModelInformationPage
+        let editingSettings = navigation.page == .islandSettings && navigation.settingsMenu != nil
+        let allowsInput = viewModel.isExpanded && (navigation.page.isModelInformationPage || editingSettings)
         panel.allowsKeyboardInput = allowsInput
         panel.becomesKeyOnlyIfNeeded = !allowsInput
         if allowsInput {
