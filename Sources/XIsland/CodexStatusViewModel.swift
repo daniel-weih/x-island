@@ -417,34 +417,56 @@ final class CodexStatusViewModel: ObservableObject {
     }
 
     private func requestRecentThreads(timeout: TimeInterval = 12) async throws -> [ThreadSummary] {
-        try await requestThreads(
-            limit: CodexDisplayPolicy.recentThreadFetchLimit,
-            archived: false,
-            timeout: timeout
-        )
+        let recent = try await requestThreads(timeout: timeout)
+        guard recent.count == CodexDisplayPolicy.recentThreadFetchLimit else { return recent }
+        // Keep polling displaced rows through their first terminal snapshot.
+        // The next poll drops them after the completion observer has seen it.
+        let listed = Set(recent.map(\.id))
+        let cutoff = snapshot.hourlyThreadTokens.first?.hourStart ?? .distantPast
+        return recent + snapshot.recentThreads.filter {
+            $0.executionState.isActive && !listed.contains($0.id)
+                && ($0.updatedAt ?? .distantPast) >= cutoff
+        }
     }
 
     private func requestThreads(
-        limit: Int,
-        archived: Bool,
+        matching ids: Set<String>? = nil,
         timeout: TimeInterval
     ) async throws -> [ThreadSummary] {
-        let result = try await client.request(
-            method: "thread/list",
-            params: [
-                "limit": limit,
-                "sortKey": "recency_at",
-                "sortDirection": "desc",
-                "archived": archived,
-                "sourceKinds": ["cli", "vscode"],
-                "useStateDbOnly": true
-            ],
-            timeout: timeout
-        )
+        let limit = ids?.count ?? CodexDisplayPolicy.recentThreadFetchLimit
+        var params: JSONObject = [
+            "limit": limit,
+            "sortKey": "recency_at",
+            "sortDirection": "desc",
+            "archived": false,
+            "sourceKinds": CodexDisplayPolicy.threadSourceKinds,
+            "useStateDbOnly": true
+        ]
+        if let ids { params["includedThreadIds"] = ids.sorted() }
+        let result = try await client.request(method: "thread/list", params: params, timeout: timeout)
         return CodexStatusPayloadParser.parseRecentThreads(result, limit: limit)
     }
 
-    /// Discovers local CLI/App and subagent rollouts periodically, then reduces
+    /// A cold start can miss active threads older than the first page.
+    /// Ask the state DB for just the missing IDs on the discovery cadence.
+    private func recoverActiveThreads(_ ids: Set<String>) async {
+        guard snapshot.recentThreads.count >= CodexDisplayPolicy.recentThreadFetchLimit else { return }
+        let missing = ids.subtracting(snapshot.recentThreads.map(\.id))
+        let generation = threadRefreshGeneration
+        guard !missing.isEmpty,
+              let rows = try? await requestThreads(matching: missing, timeout: 3),
+              generation == threadRefreshGeneration, !Task.isCancelled else { return }
+        let resolved = await resolveNewThreadList(rows.filter { missing.contains($0.id) })
+        // A full refresh already in flight can publish during either await.
+        let listed = Set(snapshot.recentThreads.map(\.id))
+        let active = resolved.filter { $0.executionState.isActive && !listed.contains($0.id) }
+        guard generation == threadRefreshGeneration, !Task.isCancelled, !active.isEmpty else { return }
+        // Invalidate any older full refresh still waiting for account data.
+        threadRefreshGeneration &+= 1
+        snapshot.recentThreads += active
+    }
+
+    /// Discovers local CLI, App, exec and subagent rollouts periodically, then reduces
     /// cumulative counters every second. Each subagent starts after its explicit
     /// activity boundary, so timestamp-rewritten parent history is skipped.
     /// The recent candidate rows remain an immediate fallback while a new rollout
@@ -462,11 +484,13 @@ final class CodexStatusViewModel: ObservableObject {
             }.value
             guard !Task.isCancelled, generation == accountGeneration else { return }
             if let discovered {
-                localActivityRolloutPaths = discovered
+                localActivityRolloutPaths = discovered.paths
                 hasDiscoveredLocalActivity = true
                 nextDailyThreadDiscoveryAt = now.addingTimeInterval(
                     Self.dailyThreadDiscoveryInterval
                 )
+                await recoverActiveThreads(discovered.activeThreadIDs)
+                guard !Task.isCancelled, generation == accountGeneration else { return }
             } else {
                 nextDailyThreadDiscoveryAt = now.addingTimeInterval(
                     Self.failedRefreshRetryInterval
@@ -584,7 +608,18 @@ final class CodexStatusViewModel: ObservableObject {
     ) -> [ThreadSummary] {
         var resolved = threads
         for index in resolved.indices {
-            guard let activity = activities[resolved[index].id] else { continue }
+            guard let activity = activities[resolved[index].id] else {
+                // Give displaced tasks one retry before retiring an unreadable
+                // or archived rollout. A single missed poll is not a terminal event.
+                if index >= CodexDisplayPolicy.recentThreadFetchLimit {
+                    if resolved[index].missedActivityRead {
+                        resolved[index].executionState = .unknown
+                    }
+                    resolved[index].missedActivityRead = true
+                }
+                continue
+            }
+            resolved[index].missedActivityRead = false
             resolved[index].executionState = activity.executionState
             resolved[index].tokenUsage = activity.tokenUsage
             resolved[index].updatedAt = activity.updatedAt

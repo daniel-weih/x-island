@@ -49,7 +49,15 @@ for line in sys.stdin:
         thread_lists += 1
         if thread_lists > config.get("stallThreadAfter", float("inf")):
             time.sleep(10)
-        result = {"data": []}
+        params = message["params"]
+        rows = config.get("threads", [])
+        if "includedThreadIds" in params:
+            ids = params["includedThreadIds"]
+            record("supplement " + ",".join(ids))
+            rows = [row for row in rows if row["id"] in ids]
+        rows = [row for row in rows if row.get("archived", False) == params["archived"]
+                and row["source"] in params["sourceKinds"]]
+        result = {"data": rows[:params["limit"]]}
     elif method == "fixture/ping":
         result = {"ok": True}
     elif method == "fixture/server-requests":

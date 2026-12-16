@@ -189,7 +189,7 @@ enum CodexPreviewRenderer {
                 }
             ),
             sessions: [agySession.id: .init(title: "Prepare release notes", model: agySession.model,
-                                           counts: .init(input: 260_000, output: 58_000, cacheRead: 820_000),
+                                           counts: .init(calls: 1, input: 260_000, output: 58_000, cacheRead: 820_000),
                                            updatedAt: Date().addingTimeInterval(-60),
                                            contextWindow: .init(used: 495_000, capacity: 512_000))]
         )
@@ -669,20 +669,16 @@ enum CodexPreviewRenderer {
             return previewSnapshot
         }
 
-        let noNotchGeometry = IslandDisplayGeometry(
-            hasNotch: false,
-            notchWidth: 0,
-            topRegionHeight: 31
-        )
+        // This display reserves 31 pt for a 30 pt menu bar.
         try renderMatrixPreview(
             named: "matrix-expanded-no-notch-threads-5-scale-2x.png",
             snapshot: snapshot,
-            geometry: noNotchGeometry
+            geometry: IslandDisplayGeometry(hasNotch: false, notchWidth: 0, topRegionHeight: 31)
         )
         try renderMatrixPreview(
             named: "matrix-compact-no-notch-scale-2x.png",
             snapshot: snapshot,
-            geometry: noNotchGeometry,
+            geometry: IslandDisplayGeometry(hasNotch: false, notchWidth: 0, topRegionHeight: 30),
             expanded: false,
             width: IslandLayout.compactWidthWithoutNotch()
         )

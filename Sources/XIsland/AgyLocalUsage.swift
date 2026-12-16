@@ -17,6 +17,8 @@ struct AgySessionDetails: Equatable, Sendable {
     let counts: AgyTokenCounts
     var updatedAt: Date? = nil
     var contextWindow: ThreadContextUsage? = nil
+
+    var reportedCounts: AgyTokenCounts? { counts.calls > 0 ? counts : nil }
 }
 
 struct AgyModelDisplay {
@@ -136,7 +138,7 @@ enum DashboardConversation: Identifiable {
 
     private var isActive: Bool {
         switch self {
-        case .codex(let thread): return thread.executionState == .running || thread.executionState == .waitingForInput
+        case .codex(let thread): return thread.executionState.isActive
         case .agy(_, _, let running): return running != nil
         case .kimi(let session): return session.state == .running || session.state == .waitingForInput
         }

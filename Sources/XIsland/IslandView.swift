@@ -1536,7 +1536,7 @@ struct IslandView: View {
         AccountActivityCard(
             identity: viewModel.snapshot.profileIdentity,
             usage: viewModel.snapshot.usage,
-            todayTokens: viewModel.snapshot.todayThreadTokens,
+            todayTokens: localCodexTodayTokens,
             hourlyUsage: viewModel.snapshot.hourlyThreadTokens,
             dailyUsage: viewModel.snapshot.dailyThreadTokens,
             limits: viewModel.snapshot.rateLimit,
@@ -1701,11 +1701,20 @@ struct IslandView: View {
         hasRunningSession ? .green : .white.opacity(0.28)
     }
 
+    private var localCodexTodayTokens: Int64? {
+        if let start = viewModel.todayTokenDayStart, !CodexUsageTimeline.calendar().isDateInToday(start) {
+            return nil
+        }
+        return viewModel.snapshot.todayThreadTokens
+    }
+
     private var todayTokens: Int64? {
         let kimiTodayValid = kimiLocalUsage.todayDayStart == nil
             || kimiLocalUsage.todayDayStart == CodexUsageTimeline.calendar().startOfDay(for: Date())
         return CodexDisplayPolicy.combinedTodayTokens(
-            codex: navigation.isProviderEnabled(.codex) ? viewModel.snapshot.todayThreadTokens : nil,
+            codex: navigation.isProviderEnabled(.codex) ? CodexUsageTimeline.displayedTodayTokens(
+                account: viewModel.snapshot.usage.dailyUsageBuckets, local: localCodexTodayTokens
+            ) : nil,
             agy: navigation.isProviderEnabled(.antigravity) ? agyLocalUsage.todayTokens : nil,
             kimi: navigation.isProviderEnabled(.kimi) && kimiTodayValid ? kimiLocalUsage.todayTokens : nil
         )
@@ -2941,13 +2950,13 @@ private struct AgyConversationRow: View {
                     .frame(width: ThreadConfigurationView.columnWidth(for: density, reasoningWidth: reasoningColumnWidth),
                            alignment: .leading)
 
-                    Text(details.map { compactTokenCount($0.counts.totalTokens) } ?? "—")
+                    Text(details?.reportedCounts.map { compactTokenCount($0.totalTokens) } ?? "—")
                         .font(.system(size: IslandTypography.body, weight: .medium, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(.white.opacity(0.40))
                         .minimumScaleFactor(0.7)
                         .frame(width: IslandLayout.threadTokenColumnWidth, alignment: .trailing)
-                        .help(details.map { agyTokenBreakdown($0.counts, language: language) } ?? "")
+                        .help(details?.reportedCounts.map { agyTokenBreakdown($0, language: language) } ?? "")
 
                     Spacer(minLength: 0)
 
@@ -4162,7 +4171,7 @@ private struct AccountActivityCard: View {
     private func chartValue(_ provider: IslandQuotaProvider, tokens: Int64?, style: UsageChartBarStyle, label: String? = nil) -> some View {
         let value = tokens.map(chartTokenCount) ?? "—"
         return HStack(spacing: 4) {
-            TokenChartSlimBar(height: 8, width: 5, color: theme.accent.opacity(0.88), style: style)
+            TokenChartSlimBar(segments: [(style, 8)], width: 5, color: theme.accent.opacity(0.88))
                 .accessibilityHidden(true)
             Text(label ?? provider.rawValue)
                 .font(.system(size: IslandTypography.body, weight: .medium, design: .rounded))
@@ -4369,49 +4378,60 @@ enum TokenChartRange {
 }
 
 private struct TokenChartSlimBar: View {
-    let height: CGFloat
+    let segments: [(style: UsageChartBarStyle, height: CGFloat)]
     let width: CGFloat
     let color: Color
-    let style: UsageChartBarStyle
-    var joinedTop = false
-    var joinedBottom = false
 
     @Environment(\.displayScale) private var displayScale
+    private var strokeWidth: CGFloat { max(0.8, 1 / max(1, displayScale)) }
 
     var body: some View {
-        Group {
-            if height > 0 && width > 0 {
-                let radius = min(height, width) / 2
-                let shape = UnevenRoundedRectangle(
-                    topLeadingRadius: joinedTop ? 0 : radius,
-                    bottomLeadingRadius: joinedBottom ? 0 : radius,
-                    bottomTrailingRadius: joinedBottom ? 0 : radius,
-                    topTrailingRadius: joinedTop ? 0 : radius
-                )
-                let strokeWidth = max(0.8, 1 / max(1, displayScale))
-                switch style {
-                case .solid:
-                    shape.fill(
-                        LinearGradient(colors: [color, color.opacity(0.58)], startPoint: .top, endPoint: .bottom)
-                    )
-                case .outlined:
+        let height = segments.reduce(CGFloat.zero) { $0 + $1.height }
+        if width > 0, height > 0 {
+            // Use the whole stack for both caps, even when the top band is thinner than the radius.
+            let shape = RoundedRectangle(cornerRadius: min(width, height) / 2, style: .circular)
+            let outlinedHeight = segments.prefix { $0.style != .solid }
+                .reduce(CGFloat.zero) { $0 + $1.height }
+            VStack(spacing: 0) {
+                ForEach(segments.indices, id: \.self) { index in
+                    segmentFill(at: index)
+                        .frame(height: segments[index].height)
+                }
+            }
+            .frame(width: width, height: height)
+            .clipShape(shape)
+            .overlay(alignment: .top) {
+                if outlinedHeight > 0 {
                     shape.strokeBorder(color, lineWidth: strokeWidth)
-                case .tinted:
-                    shape.fill(color.opacity(0.08))
-                        .overlay {
-                            TokenChartHatching()
-                                .stroke(color.opacity(0.68), style: StrokeStyle(
-                                    lineWidth: min(0.64, height * 0.32), lineCap: .round
-                                ))
-                                .clipShape(shape)
-                        }
-                        .overlay {
-                            shape.strokeBorder(color.opacity(0.85), lineWidth: min(strokeWidth, height * 0.24))
-                        }
+                        .frame(height: height)
+                        .frame(height: outlinedHeight, alignment: .top)
+                        .clipped()
                 }
             }
         }
-        .frame(width: width, height: height)
+    }
+
+    @ViewBuilder
+    private func segmentFill(at index: Int) -> some View {
+        let segment = segments[index]
+        switch segment.style {
+        case .solid:
+            LinearGradient(colors: [color, color.opacity(0.58)], startPoint: .top, endPoint: .bottom)
+        case .outlined:
+            Color.clear
+        case .tinted:
+            color.opacity(0.08)
+                .overlay {
+                    TokenChartHatching()
+                        .stroke(color.opacity(0.68), style: StrokeStyle(
+                            lineWidth: min(0.64, segment.height * 0.32), lineCap: .round
+                        ))
+                        .clipped()
+                }
+                .overlay(alignment: .top) {
+                    if index > 0 { color.frame(height: strokeWidth) }
+                }
+        }
     }
 }
 
@@ -4475,16 +4495,7 @@ private struct TokenActivityChart: View {
                                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                             }
 
-                            VStack(spacing: 0) {
-                                ForEach(segments.indices, id: \.self) { index in
-                                    let segment = segments[index]
-                                    TokenChartSlimBar(
-                                        height: segment.height, width: barWidth,
-                                        color: color, style: segment.style,
-                                        joinedTop: index > 0, joinedBottom: index + 1 < segments.count
-                                    )
-                                }
-                            }
+                            TokenChartSlimBar(segments: segments, width: barWidth, color: color)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .contentShape(Rectangle())

@@ -33,7 +33,7 @@ enum CodexProbe {
             print("daily_usage=\(usage.dailyUsageBuckets.isEmpty ? "unavailable" : "available")")
             print("account_daily_buckets=\(usage.dailyUsageBuckets.count)")
 
-            if let localPaths = try? CodexDailyTokenUsageReader.discoverLocalUsageRollouts(),
+            if let localPaths = try? CodexDailyTokenUsageReader.discoverLocalUsageRollouts().paths,
                let localUsage = try? CodexDailyTokenUsageReader.readRecentHours(from: localPaths) {
                 let populatedDays = localUsage.dailyBuckets.filter { $0.tokens > 0 }
                 print("local_daily_buckets=\(populatedDays.count)/\(localUsage.dailyBuckets.count)")
@@ -56,7 +56,7 @@ enum CodexProbe {
                     "sortKey": "recency_at",
                     "sortDirection": "desc",
                     "archived": false,
-                    "sourceKinds": ["cli", "vscode"],
+                    "sourceKinds": CodexDisplayPolicy.threadSourceKinds,
                     "useStateDbOnly": true
                 ]
             )

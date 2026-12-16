@@ -1,5 +1,10 @@
 import Foundation
 
+struct LocalRolloutDiscovery: Sendable {
+    var paths: [String] = []
+    var activeThreadIDs: Set<String> = []
+}
+
 struct LocalTokenUsageSnapshot: Equatable, Sendable {
     /// Actual model tokens, without Fast quota weighting.
     var todayTokens: Int64
@@ -20,7 +25,7 @@ struct DailyTokenUsagePerformanceDiagnostics: Equatable, Sendable {
     var aggregateRebuildCount: Int
 }
 
-/// Computes actual Token increments for local CLI/App calls.
+/// Computes actual Token increments for persisted Codex calls.
 /// Each new `last_token_usage` is counted once at message granularity.
 /// Fork and subagent boundaries exclude timestamp-rewritten parent history.
 enum CodexDailyTokenUsageReader {
@@ -55,12 +60,12 @@ enum CodexDailyTokenUsageReader {
         )
     }
 
-    /// Finds every local CLI/App rollout that could contain model calls in the
+    /// Finds every local rollout that could contain model calls in the
     /// rolling hourly chart or a still-fresh running turn.
     static func discoverLocalUsageRollouts(
         now: Date = Date(),
         calendar: Calendar = .autoupdatingCurrent
-    ) throws -> [String] {
+    ) throws -> LocalRolloutDiscovery {
         try cache.discoverLocalUsageRollouts(
             now: now,
             calendar: CodexUsageTimeline.calendar(timeZone: calendar.timeZone)
@@ -113,6 +118,7 @@ private struct LocalUsageDiscoveryEntry {
     var fileSize: UInt64
     var modifiedAt: Date
     var isLocalUsageRollout: Bool
+    var activeThreadID: String?
 }
 
 private enum DailyTokenUsageError: LocalizedError {
@@ -249,7 +255,7 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
         let resolvedDayStart = calendar.startOfDay(for: now)
         guard let resolvedDailyRangeStart = calendar.date(
             byAdding: .day,
-            value: -(CodexDailyTokenUsageReader.recentDayCount - 1),
+            value: 1 - CodexUsageTimeline.localDayCount,
             to: resolvedDayStart
         ), let resolvedNextDayStart = calendar.date(
             byAdding: .day,
@@ -338,10 +344,8 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
                 count: hourCount,
                 calendar: calendar
             )
-            let emptyDailyBuckets = Self.emptyDailyBuckets(
-                startingAt: resolvedDailyRangeStart,
-                count: CodexDailyTokenUsageReader.recentDayCount,
-                calendar: calendar
+            let emptyDailyBuckets = Self.dailyBuckets(
+                startingAt: resolvedDailyRangeStart, totals: [:], calendar: calendar
             )
             return LocalTokenUsageSnapshot(
                 todayTokens: 0,
@@ -446,17 +450,9 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
                 tokens: aggregateHourlyTotals[bucket.hourStart] ?? 0
             )
         }
-        let dailyBuckets = Self.emptyDailyBuckets(
-            startingAt: resolvedDailyRangeStart,
-            count: CodexDailyTokenUsageReader.recentDayCount,
-            calendar: calendar
-        ).map { bucket in
-            DailyUsageBucket(
-                startDate: bucket.startDate,
-                tokens: Self.dayDate(bucket.startDate, calendar: calendar)
-                    .flatMap { aggregateDailyTotals[$0] } ?? 0
-            )
-        }
+        let dailyBuckets = Self.dailyBuckets(
+            startingAt: resolvedDailyRangeStart, totals: aggregateDailyTotals, calendar: calendar
+        )
         return LocalTokenUsageSnapshot(
             todayTokens: aggregateTodayTotal,
             hourlyBuckets: buckets,
@@ -583,7 +579,7 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
                 $0.key >= dailyRangeStart
             }
             entry.todayTotal = entry.dailyTotals[dayStart] ?? 0
-            entry.countingStart = max(entry.countingStart, dailyRangeStart)
+            entry.countingStart = max(entry.countingStart, min(hourlyRangeStart, dailyRangeStart))
             entries[path] = entry
         }
     }
@@ -591,21 +587,24 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
     func discoverLocalUsageRollouts(
         now: Date,
         calendar: Calendar
-    ) throws -> [String] {
+    ) throws -> LocalRolloutDiscovery {
         discoveryLock.lock()
         defer { discoveryLock.unlock() }
 
         let currentHourStart = calendar.dateInterval(of: .hour, for: now)?.start
             ?? calendar.startOfDay(for: now)
-        let historyStart = calendar.date(
+        // The rolling chart can still need hours from the day before yesterday.
+        let hourlyStart = calendar.date(
+            byAdding: .hour,
+            value: 1 - CodexDailyTokenUsageReader.recentHourCount,
+            to: currentHourStart
+        ) ?? currentHourStart
+        let dailyStart = calendar.date(
             byAdding: .day,
-            value: -(CodexDailyTokenUsageReader.recentDayCount - 1),
+            value: 1 - CodexUsageTimeline.localDayCount,
             to: calendar.startOfDay(for: now)
         ) ?? currentHourStart
-        let cutoff = min(
-            historyStart,
-            now.addingTimeInterval(-Self.freshRunningLookback)
-        )
+        let cutoff = min(hourlyStart, dailyStart)
         let configuredHome = ProcessInfo.processInfo.environment["CODEX_HOME"]
             .map { ($0 as NSString).expandingTildeInPath }
         let codexHome = URL(fileURLWithPath: configuredHome
@@ -622,7 +621,7 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
             codexHome.appendingPathComponent($0, isDirectory: true)
         }
 
-        var paths: [String] = []
+        var discovery = LocalRolloutDiscovery()
         var observedPaths: Set<String> = []
         for root in roots {
             guard let enumerator = FileManager.default.enumerator(
@@ -644,30 +643,48 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
                 let fileSize = UInt64(max(0, values?.fileSize ?? 0))
                 observedPaths.insert(path)
 
-                let isLocalUsageRollout: Bool
+                var entry: LocalUsageDiscoveryEntry
                 if let cached = discoveryEntries[path],
                    cached.fileSize == fileSize,
                    cached.modifiedAt == modifiedAt {
-                    isLocalUsageRollout = cached.isLocalUsageRollout
+                    entry = cached
                 } else {
-                    isLocalUsageRollout = (try? Self.isLocalUsageRollout(
-                        url: url
-                    )) == true
-                    discoveryEntries[path] = LocalUsageDiscoveryEntry(
+                    // Never cache a failed header read as a permanent exclusion.
+                    guard let payload = try? Self.readSessionPayload(url: url) else { continue }
+                    let included = Self.isLocalUsageSession(payload)
+                    var candidateID: String?
+                    if root.lastPathComponent == "sessions", included,
+                       !Self.isSubagentUsageSession(payload),
+                       let id = payload.string("id") ?? payload.string("session_id"),
+                       UUID(uuidString: id) != nil {
+                        candidateID = id
+                    }
+                    entry = LocalUsageDiscoveryEntry(
                         fileSize: fileSize,
                         modifiedAt: modifiedAt,
-                        isLocalUsageRollout: isLocalUsageRollout
+                        isLocalUsageRollout: included,
+                        activeThreadID: candidateID
                     )
                 }
-                if isLocalUsageRollout {
-                    paths.append(path)
+                // Check only new, changed or still-active files. A waiting turn
+                // can outlive the running indicator's 30-minute freshness window.
+                if let id = entry.activeThreadID,
+                   let activity = try? CodexThreadActivityReader.readLatest(from: path, threadID: id, now: now) {
+                    if activity.executionState.isActive {
+                        discovery.activeThreadIDs.insert(id)
+                    } else {
+                        entry.activeThreadID = nil
+                    }
                 }
+                discoveryEntries[path] = entry
+                if entry.isLocalUsageRollout { discovery.paths.append(path) }
             }
         }
         discoveryEntries = discoveryEntries.filter {
             observedPaths.contains($0.key)
         }
-        return Array(Set(paths)).sorted()
+        discovery.paths = Array(Set(discovery.paths)).sorted()
+        return discovery
     }
 
     private func refreshedEntry(
@@ -678,6 +695,7 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
         dailyRangeStart: Date,
         calendar: Calendar
     ) throws -> DailyTokenFileEntry {
+        let rangeStart = min(hourlyRangeStart, dailyRangeStart)
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         let fileSize = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
         let modifiedAt = attributes[.modificationDate] as? Date ?? .distantPast
@@ -721,7 +739,7 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
                 return cached
             }
 
-            cached.countingStart = max(dailyRangeStart, activityStartedAt)
+            cached.countingStart = max(rangeStart, activityStartedAt)
             cached.isExcluded = false
             cached.isWaitingForActivityBoundary = false
             cached.previousTotal = nil
@@ -808,8 +826,8 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
         // complete. Reclassify it after an append before using any reducer state.
         let session = try Self.localUsageSession(url: url, fileSize: fileSize)
         let countingStart = max(
-            dailyRangeStart,
-            session.activityStartedAt ?? session.startedAt ?? dailyRangeStart
+            rangeStart,
+            session.activityStartedAt ?? session.startedAt ?? rangeStart
         )
         let knownBaselineLowerBound: UInt64?
         let baselineSearchUpperBound: UInt64?
@@ -820,7 +838,7 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
             baselineSearchUpperBound = session.activityBoundaryOffset
         } else if session.activityBoundaryKind == nil,
                   let startedAt = session.startedAt,
-                  startedAt >= dailyRangeStart {
+                  startedAt >= rangeStart {
             // A normal rollout created inside the visible range has no copied
             // history before its session metadata. Stream it once from byte 0
             // instead of first walking the same large file backwards.
@@ -953,34 +971,18 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
         }
     }
 
-    private static func emptyDailyBuckets(
+    private static func dailyBuckets(
         startingAt start: Date,
-        count: Int,
+        totals: [Date: Int64],
         calendar: Calendar
     ) -> [DailyUsageBucket] {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        return (0..<count).compactMap { offset in
-            calendar.date(byAdding: .day, value: offset, to: start).map {
-                DailyUsageBucket(startDate: formatter.string(from: $0), tokens: 0)
-            }
+        (0..<CodexUsageTimeline.localDayCount).compactMap { offset in
+            guard let date = calendar.date(byAdding: .day, value: offset, to: start) else { return nil }
+            return DailyUsageBucket(
+                startDate: CodexUsageTimeline.dayKey(date, calendar: calendar),
+                tokens: totals[calendar.startOfDay(for: date)] ?? 0
+            )
         }
-    }
-
-    private static func dayDate(_ value: String, calendar: Calendar) -> Date? {
-        let parts = value.split(separator: "-")
-        guard parts.count == 3,
-              let year = Int(parts[0]),
-              let month = Int(parts[1]),
-              let day = Int(parts[2]) else {
-            return nil
-        }
-        return calendar.date(
-            from: DateComponents(year: year, month: month, day: day)
-        ).map { calendar.startOfDay(for: $0) }
     }
 
     /// Finds the oldest baseline record with a bounded backwards pass, then
@@ -1281,13 +1283,8 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
         )
     }
 
-    private static func isLocalUsageRollout(url: URL) throws -> Bool {
-        let line = try readSessionMetaLine(url: url)
-        guard let object = sessionMetaObject(line),
-              let payload = object.dictionary("payload") else {
-            return false
-        }
-        return isLocalUsageSession(payload)
+    private static func readSessionPayload(url: URL) throws -> JSONObject? {
+        sessionMetaObject(try readSessionMetaLine(url: url))?.dictionary("payload")
     }
 
     private static func readSessionMetaLine(
@@ -1313,7 +1310,7 @@ private final class DailyTokenUsageCache: @unchecked Sendable {
 
     private static func isLocalUsageSession(_ payload: JSONObject) -> Bool {
         if let source = payload.string("source")?.lowercased(),
-           source == "cli" || source == "vscode" {
+           CodexDisplayPolicy.threadSourceKinds.contains(source) {
             return true
         }
         return isSubagentUsageSession(payload)

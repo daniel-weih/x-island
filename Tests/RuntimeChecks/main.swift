@@ -37,6 +37,7 @@ struct RuntimeChecks {
             try await checkStoppedActivity(directory)
             try await checkAccountChange(directory)
             try await checkExpansionRefresh(directory)
+            try await checkDisplacedThreads(directory)
             await checkProfileDownloadLimits()
             try await checkApplicationShutdown(directory)
             try await checkLauncherTermination(directory)
@@ -809,6 +810,12 @@ struct RuntimeChecks {
             row("2026-12-03T01:00:00.125+08:00", status: "ERROR", model: "example-b"),
             row("2026-12-03T02:00:00+08:00", type: "CHECKPOINT", source: "SYSTEM"),
             row("2026-12-03T03:00:00+08:00", status: "RUNNING"),
+            row("2026-12-03T03:01:00+08:00", status: "CANCELED", model: "example-c"),
+            row("2026-12-03T03:02:00+08:00", status: "CANCELED", model: "invalid")
+                .replacingOccurrences(of: #""input_tokens":4"#, with: #""input_tokens":-1"#),
+            row("2026-12-03T03:03:00+08:00", status: "CANCELED", model: "missing")
+                .replacingOccurrences(of: #""output_tokens":3,"#, with: ""),
+            #"{"created_at":"2026-12-03T03:04:00+08:00","type":"PLANNER_RESPONSE","source":"MODEL","status":"CANCELED","model":"zero","input_tokens":0,"output_tokens":0}"#,
             row("2026-12-03T04:00:00+08:00", model: "partial")
         ]
         try rows.joined(separator: "\n").write(to: log, atomically: true, encoding: .utf8)
@@ -816,10 +823,14 @@ struct RuntimeChecks {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
         let usage = try AgyUsageReader.readToday(home: fixture, now: now, calendar: calendar)
-        expect(Set(usage.models.keys) == ["example-a", "example-b"],
+        expect(Set(usage.models.keys) == ["example-a", "example-b", "example-c", "zero"],
                "agy usage uses local midnight and excludes checkpoints, running and uncommitted records")
-        expect(usage.total == AgyTokenCounts(calls: 2, input: 8, output: 6, cacheRead: 4),
-               "agy usage counts oversized and errored responses with recorded tokens")
+        expect(usage.total == AgyTokenCounts(calls: 4, input: 12, output: 9, cacheRead: 6),
+               "agy usage counts oversized, errored and canceled responses with valid counters")
+        let empty = AgySessionDetails(title: nil, model: nil, counts: .init())
+        let zero = AgySessionDetails(title: nil, model: nil, counts: usage.models["zero"] ?? .init())
+        expect(empty.reportedCounts == nil && zero.reportedCounts?.totalTokens == 0,
+               "only a recorded zero displays as zero in an AGY row")
     }
 
     private static func configure(_ directory: URL, _ configuration: JSONObject = [:]) throws {
@@ -838,8 +849,8 @@ struct RuntimeChecks {
         let log = logDirectory.appendingPathComponent("transcript_full.jsonl")
         let now = try Date.ISO8601FormatStyle().parse("2026-12-03T04:00:00Z")
         let calendar = CodexUsageTimeline.calendar(timeZone: TimeZone(secondsFromGMT: 8 * 3600)!)
-        func record(_ date: String, input: Int) -> String {
-            #"{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","model":"fixture-model","created_at":"\#(date)","input_tokens":\#(input),"cache_read_tokens":5,"output_tokens":2}"# + "\n"
+        func record(_ date: String, input: Int, status: String = "DONE") -> String {
+            #"{"type":"PLANNER_RESPONSE","source":"MODEL","status":"\#(status)","model":"fixture-model","created_at":"\#(date)","input_tokens":\#(input),"cache_read_tokens":5,"output_tokens":2}"# + "\n"
         }
         let records = record("2026-11-03T02:00:00Z", input: 1)
             + record("2026-12-02T15:59:59Z", input: 3)
@@ -934,7 +945,7 @@ struct RuntimeChecks {
 
         let handle = try FileHandle(forWritingTo: log)
         try handle.truncate(atOffset: 0)
-        try handle.write(contentsOf: Data(record("2026-12-02T16:00:00Z", input: 33).utf8))
+        try handle.write(contentsOf: Data(record("2026-12-02T16:00:00Z", input: 33, status: "CANCELED").utf8))
         try handle.close()
         try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(1)], ofItemAtPath: log.path)
         let refreshedContext = "INSERT INTO gen_metadata VALUES (2, X'\(context(used: 5, capacity: 500))');"
@@ -956,6 +967,9 @@ struct RuntimeChecks {
                "a completed AGY session remains available with its summary timestamp and without a running marker")
         expect(rewritten.sessions[session.id]?.contextWindow == nil,
                "a malformed latest record leaves the context ring unavailable")
+        expect(rewritten.sessions[session.id]?.reportedCounts == AgyTokenCounts(calls: 1, input: 33, output: 2, cacheRead: 5)
+               && rewritten.history?.hourly.reduce(0, { $0 + $1.counts.totalTokens }) == 40,
+               "a canceled response appears once in the session, header and both charts after repeated reads")
     }
 
     private static func events(_ directory: URL) -> [String] {
@@ -1110,6 +1124,91 @@ struct RuntimeChecks {
         model.refreshIfStale(now: Date().addingTimeInterval(60))
         try await waitUntil("expansion after the cooldown completes") { !model.isRefreshing }
         expect(quotaRequests() == before + 2, "expansion after one minute requests quota again")
+    }
+
+    private static func checkDisplacedThreads(_ directory: URL) async throws {
+        let sessions = directory.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let running = UUID().uuidString.lowercased()
+        let waiting = UUID().uuidString.lowercased()
+        let expired = UUID().uuidString.lowercased()
+        let now = Date()
+        func row(_ id: String, source: String, archived: Bool = false, subagent: Bool = false) throws -> JSONObject {
+            let path = sessions.appendingPathComponent("rollout-\(id).jsonl")
+            let kind = subagent ? "subagent" : "user"
+            var log = """
+            {"type":"session_meta","payload":{"id":"\(id)","source":"\(source)","thread_source":"\(kind)"}}
+            {"type":"event_msg","payload":{"type":"task_started"}}
+            """ + "\n"
+            if id == waiting || id == expired {
+                log += #"{"type":"response_item","payload":{"type":"function_call","name":"request_user_input","call_id":"q"}}"# + "\n"
+            }
+            try log.write(to: path, atomically: true, encoding: .utf8)
+            if id == waiting || id == expired {
+                let date = now.addingTimeInterval(id == expired ? -49 * 3600 : -3600)
+                try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: path.path)
+            }
+            return ["id": id, "source": source, "path": path.path, "archived": archived, "model": "fixture"]
+        }
+        let page: [JSONObject] = (0..<CodexDisplayPolicy.recentThreadFetchLimit).map {
+            ["id": "recent-\($0)", "source": "exec"]
+        }
+        let live = try row(running, source: "cli")
+        let paused = try row(waiting, source: "exec")
+        let old = try row(expired, source: "vscode")
+        let archived = try row(UUID().uuidString.lowercased(), source: "vscode", archived: true)
+        let child = try row(UUID().uuidString.lowercased(), source: "cli", subagent: true)
+        let rows = page + [live, paused, archived, child]
+        let model = CodexStatusViewModel()
+        defer { model.stop() }
+        func refresh(_ threads: [JSONObject]) async throws {
+            try configure(directory, ["threads": threads])
+            model.refresh()
+            try await waitUntil("thread refresh completes") { !model.isRefreshing }
+        }
+        try await refresh(rows)
+        await model.refreshDailyThreadTokens()
+        let initial = model.snapshot.recentThreads
+        let ordered = DashboardConversation.ordered(codex: initial, agy: [:], runningAgy: [])
+        expect(initial.count == page.count + 2 && ordered.first?.codexThread?.id == running
+               && initial.first(where: { $0.id == waiting })?.executionState == .waitingForInput,
+               "cold discovery recovers active rows beyond the first page, excluding archived threads and children")
+        try await refresh([live, old] + page + [paused])
+        try await refresh(rows)
+        await model.refreshDailyThreadTokens()
+        let active = model.snapshot.recentThreads
+        expect(!active.contains { $0.id == expired }, "a displaced wait beyond the 48 hourly buckets is not pinned")
+        expect(active.filter { $0.id == running }.count == 1 && active.last(where: { $0.id == running })?.model == "fixture"
+               && events(directory).filter { $0.hasPrefix("supplement ") }.count == 1,
+               "moving in and out of the first page preserves one resolved row without another lookup")
+        let runningPath = sessions.appendingPathComponent("rollout-\(running).jsonl")
+        let temporary = runningPath.appendingPathExtension("moving")
+        try FileManager.default.moveItem(at: runningPath, to: temporary)
+        try await refresh(rows)
+        let previous = Dictionary(uniqueKeysWithValues: model.snapshot.recentThreads.map { ($0.id, $0.executionState) })
+        expect(previous[running] == .running, "a missing rollout for one poll preserves its last active state")
+        try FileManager.default.moveItem(at: temporary, to: runningPath)
+        let handle = try FileHandle(forWritingTo: runningPath)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((#"{"type":"event_msg","payload":{"type":"task_complete"}}"# + "\n").utf8))
+        try handle.close()
+        try await refresh(rows)
+        expect(CodexDisplayPolicy.completedThreadIDs(previousStates: previous, currentThreads: model.snapshot.recentThreads) == [running],
+               "a displaced task publishes its terminal transition")
+        try await refresh(rows)
+        expect(!model.snapshot.recentThreads.contains { $0.id == running }
+               && model.snapshot.recentThreads.contains { $0.id == waiting },
+               "the completed overflow row retires and the waiting row stays visible")
+
+        let waitingPath = sessions.appendingPathComponent("rollout-\(waiting).jsonl")
+        let archive = directory.appendingPathComponent("archived_sessions")
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: waitingPath, to: archive.appendingPathComponent(waitingPath.lastPathComponent))
+        try await refresh(page)
+        try await refresh(page)
+        try await refresh(page)
+        expect(model.snapshot.recentThreads.count == page.count,
+               "moving a waiting rollout to the archive releases its pinned row")
     }
 
     private static func checkProfileDownloadLimits() async {

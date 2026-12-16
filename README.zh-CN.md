@@ -42,7 +42,7 @@ Codex 的账户、用量和会话索引来自本机 `codex app-server` 的只读
 
 ## 词元用量
 
-顶部「今日」合计已启用的本机 CLI（Codex、Antigravity 与 Kimi Code）词元用量。展开「用量」可查看最近 30 天或 48 小时的堆叠柱图，柱体按已启用的 CLI 顺序区分样式：单 CLI 为实心，双 CLI 为实心与空心，三 CLI 依次为实心（Codex）、斜纹（Antigravity）与空心（Kimi Code）。悬停柱子可查看该时段各 CLI 的用量，悬停会话累计词元可查看对应明细。 [统计口径与费率来源](docs/token-estimate.md)
+顶部「今日」合计已启用的 Codex、Antigravity 与 Kimi Code 词元用量。Codex 取当日账户汇总与本机记录中的较大值。展开「用量」可查看最近 30 天或 48 小时的堆叠柱图，柱体按已启用的 CLI 顺序区分样式：单 CLI 为实心，双 CLI 为实心与空心，三 CLI 依次为实心（Codex）、斜纹（Antigravity）与空心（Kimi Code）。悬停柱子可查看该时段各 CLI 的用量，悬停会话累计词元可查看对应明细。 [统计口径与费率来源](docs/token-estimate.md)
 
 ## 安装与运行
 
@@ -198,9 +198,9 @@ swift run x-island --render-preview dist/previews
 
 所有业务调用均为只读。为取得 App Profile 昵称和头像，程序通过本地 App Server 的 `getAuthStatus` 临时取得当前 token，然后请求 Codex App 当前使用的 `/wham/profiles/me`；网络会话使用无 Cookie、无磁盘缓存的临时配置，401 时最多刷新 token 并重试一次。该 Profile 路径不是公开契约，失败时自动回退为“Codex 用户”和昵称首字母占位，不会读取本机账户名或系统头像，也不影响额度、用量和会话状态。
 
-程序还会在 `$CODEX_HOME/sessions` 与 `$CODEX_HOME/archived_sessions` 中只读发现本机 CLI/App 会话、Fork 与子代理，并扫描对应 `.jsonl`。它提取模型设置、带时间戳的 `token_count` 累计用量及 `task_started`、`task_complete`、`turn_aborted`、`error` 生命周期事件。当日和近 48 小时分时用量按每次模型调用后累计值的正向增量计算，重复通知不会重复计数。词元图表使用实际数量。Fork 从自己的 `session_meta` 创建时间开始计入，子代理则从首个 `inter_agent_communication_metadata` 活动边界开始计入，因此不会重复统计时间戳被重写的父会话历史。
+程序还会在 `$CODEX_HOME/sessions` 与 `$CODEX_HOME/archived_sessions` 中只读发现本机 CLI、App、已保存的 `codex exec` 会话、Fork 与子代理，并扫描对应 `.jsonl`。它提取模型设置、带时间戳的 `token_count` 累计用量及 `task_started`、`task_complete`、`turn_aborted`、`error` 生命周期事件。当日和近 48 小时分时用量按每次模型调用后累计值的正向增量计算，重复通知不会重复计数。词元图表使用实际数量。Fork 从自己的 `session_meta` 创建时间开始计入，子代理则从首个 `inter_agent_communication_metadata` 活动边界开始计入，因此不会重复统计时间戳被重写的父会话历史。
 
-本地 rollout 解析使用滚动内存缓存：未变化的文件只检查元数据，追加内容只从上次文件末尾继续读取，跨小时或日期时仅裁剪过期桶，不再重新扫描最近 30 天。Codex 今日柱使用本机结果，历史日用量结合账户汇总与本机日志。最近会话列表、执行状态、累计词元和分时用量每秒刷新，本地全量会话索引每 15 秒刷新，额度每 5 分钟轮询，账户统计使用 5 分钟缓存，Profile 身份使用 15 分钟缓存。退出应用时子进程会一并结束。
+Codex 日图按本地日期显示。今天和昨天分别取账户汇总与本机用量中的较大值，前天及更早只用账户汇总。48 小时图使用本机记录，包含当前小时。本机解析缓存已读取的用量，文件追加时只读新增内容，跨小时或日期时清除过期数据。最近会话列表、执行状态、累计词元和分时用量每秒刷新，本地全量会话索引每 15 秒刷新，额度每 5 分钟轮询，账户统计使用 5 分钟缓存，Profile 身份使用 15 分钟缓存。退出应用时子进程会一并结束。
 
 Antigravity 的账户信息和额度通过本机 `agy` CLI 获取。程序优先读取状态行中的数据，必要时用 `agy usage --json` 查询额度。词元用量来自 `~/.gemini/antigravity-cli/brain` 下的本机日志，会话标题来自 `conversation_summaries.db`，上下文用量来自本机 `conversations` 数据库。可选的活动插件将临时会话标记写入 `~/Library/Caches/x-island/agy-activity`。
 

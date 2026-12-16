@@ -1,3 +1,4 @@
+import CoreGraphics
 import Darwin
 import Foundation
 import SQLite3
@@ -25,6 +26,7 @@ struct ParserChecks {
         checkPlanBadgeLabels()
         checkLanguageResolution()
         checkDisplayTargetResolution()
+        checkCompactMenuBarHeight()
         checkLaunchAtLoginSetting()
         checkLegacyLaunchAgentCleanup()
         checkReadOnlyLaunchAtLogin()
@@ -877,6 +879,32 @@ struct ParserChecks {
             ) == .english,
             "manual English overrides the OS language"
         )
+    }
+
+    private static func checkCompactMenuBarHeight() {
+        let display = CGRect(x: -120, y: -1080, width: 1920, height: 1080)
+        let menu = CGWindowLevelForKey(.mainMenuWindow)
+        func window(_ rect: CGRect, layer: CGWindowLevel) -> [String: Any] {
+            [kCGWindowLayer as String: layer, kCGWindowBounds as String: rect.dictionaryRepresentation]
+        }
+        func height(_ windows: [[String: Any]], reserved: CGFloat = 31) -> CGFloat {
+            IslandDisplaySelectionModel.compactMenuBarHeight(
+                in: display, reservedHeight: reserved, windows: windows
+            )
+        }
+        let bar = CGRect(origin: display.origin, size: CGSize(width: display.width, height: 30))
+        let unrelated = [
+            window(CGRect(x: 0, y: 0, width: display.width, height: 24), layer: menu),
+            window(CGRect(origin: display.origin, size: CGSize(width: 200, height: 22)), layer: menu),
+            window(bar, layer: CGWindowLevelForKey(.normalWindow)),
+            window(display, layer: menu)
+        ]
+        expect(height(unrelated + [window(bar, layer: menu)]) == 30,
+               "compact panel ends at the target menu bar even when AppKit reserves an extra point")
+        expect(height([window(bar, layer: menu)], reserved: 30) == 30,
+               "a matching reservation needs no adjustment")
+        expect(height(unrelated) == 31 && height([]) == 31 && height([], reserved: 0) == 0,
+               "missing, hidden or unrelated menu bars preserve the existing fallback")
     }
 
     private static func checkDisplayTargetResolution() {
@@ -2070,7 +2098,8 @@ struct ParserChecks {
             todayTokens: 150,
             localDailyBuckets: [
                 DailyUsageBucket(startDate: "2026-07-14", tokens: 150),
-                DailyUsageBucket(startDate: "2026-07-13", tokens: 80)
+                DailyUsageBucket(startDate: "2026-07-13", tokens: 80),
+                DailyUsageBucket(startDate: "2026-07-12", tokens: 999)
             ],
             count: 5,
             now: now,
@@ -2081,10 +2110,10 @@ struct ParserChecks {
         expect(timeline.first?.startDate == "2026-07-11", "usage timeline starts four days ago")
         expect(timeline.last?.startDate == "2026-07-15", "usage timeline ends today")
         expect(
-            timeline[2].tokens == 80,
-            "local daily history fills an account date that is missing"
+            timeline[2].tokens == 0,
+            "older days stay empty if the account has no data"
         )
-        expect(timeline[1].tokens == 123, "duplicate usage dates are combined")
+        expect(timeline[1].tokens == 123, "older days combine account rows only")
         expect(
             timeline[3].tokens == 150,
             "local hourly usage keeps yesterday visible while account data lags"
@@ -2094,8 +2123,14 @@ struct ParserChecks {
             "local real-time usage replaces a delayed account bucket for today"
         )
 
+        let accountDays = [
+            DailyUsageBucket(startDate: "2026-07-14", tokens: 175),
+            DailyUsageBucket(startDate: "2026-07-15", tokens: 160),
+            DailyUsageBucket(startDate: "2026-07-15", tokens: 20)
+        ]
         let accountAheadTimeline = CodexUsageTimeline.lastDaysIncludingToday(
-            from: [DailyUsageBucket(startDate: "2026-07-14", tokens: 175)],
+            from: accountDays,
+            todayTokens: 150,
             localDailyBuckets: [
                 DailyUsageBucket(startDate: "2026-07-14", tokens: 150)
             ],
@@ -2107,6 +2142,10 @@ struct ParserChecks {
             accountAheadTimeline.first?.tokens == 175,
             "yesterday uses the larger account total without double counting"
         )
+        expect(accountAheadTimeline.last?.tokens == 180 &&
+               CodexUsageTimeline.displayedTodayTokens(account: accountDays, local: 150, now: now, calendar: calendar) == 180 &&
+               CodexUsageTimeline.displayedTodayTokens(account: accountDays, local: 200, now: now, calendar: calendar) == 200,
+               "today's header and chart use the larger of account and local usage")
 
         var shanghaiCalendar = Calendar(identifier: .gregorian)
         shanghaiCalendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
@@ -2862,6 +2901,7 @@ struct ParserChecks {
             forked: Bool = false,
             startedAt: Date? = nil,
             subagent: Bool = false,
+            source: String = "cli",
             modelProvider: String? = "openai"
         ) -> String {
             let forkField = forked ? ",\"forked_from_id\":\"parent\"" : ""
@@ -2870,7 +2910,7 @@ struct ParserChecks {
             } ?? ""
             let sourceFields = subagent
                 ? "\"source\":{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"parent\"}}},\"thread_source\":\"subagent\""
-                : "\"source\":\"cli\",\"thread_source\":\"user\""
+                : "\"source\":\"\(source)\",\"thread_source\":\"user\""
             return "{\"timestamp\":\"\(formatter.string(from: startedAt ?? afterMidnight))\",\"type\":\"session_meta\",\"payload\":{\"id\":\"test\",\(sourceFields)\(providerField)\(forkField)}}"
         }
 
@@ -3213,9 +3253,9 @@ struct ParserChecks {
 
             CodexDailyTokenUsageReader.resetCacheForTesting()
             let dailyRangeStart = calendar.date(
-                byAdding: .day,
-                value: -(CodexDailyTokenUsageReader.recentDayCount - 1),
-                to: dayStart
+                byAdding: .hour,
+                value: 1 - CodexDailyTokenUsageReader.recentHourCount,
+                to: now
             )!
             let baselineWeighted = write(
                 [
@@ -3355,16 +3395,10 @@ struct ParserChecks {
                 hourlyValue.hourlyBuckets.reduce(Int64(0)) { $0 + $1.tokens } == 120,
                 "hourly timeline excludes activity older than 48 clock hours"
             )
-            let dailyFormatter = DateFormatter()
-            dailyFormatter.locale = Locale(identifier: "en_US_POSIX")
-            dailyFormatter.calendar = calendar
-            dailyFormatter.timeZone = calendar.timeZone
-            dailyFormatter.dateFormat = "yyyy-MM-dd"
             expect(
-                hourlyValue.dailyBuckets.first {
-                    $0.startDate == dailyFormatter.string(from: historicalDay)
-                }?.tokens == 40,
-                "local daily timeline retains message-level history for 30 days"
+                hourlyValue.dailyBuckets.map(\.tokens) == [0, 60]
+                    && dailyTokens(hourlyValue.dailyBuckets, containing: firstHourlyStart) == nil,
+                "the oldest hours are retained without creating a third local day"
             )
 
             CodexDailyTokenUsageReader.resetCacheForTesting()
@@ -3596,11 +3630,8 @@ struct ParserChecks {
                     && afterThreeDayJump.hourlyBuckets.allSatisfy {
                         $0.tokens == 0
                     }
-                    && dailyTokens(
-                        afterThreeDayJump.dailyBuckets,
-                        containing: jumpEvent
-                    ) == 55,
-                "a multi-day jump expires hourly usage while retaining 30-day history"
+                    && afterThreeDayJump.dailyBuckets.allSatisfy { $0.tokens == 0 },
+                "a multi-day jump expires both local windows"
             )
             let afterThirtyFiveDayJump = try CodexDailyTokenUsageReader.readRecentHours(
                 from: [jumpRollover.path],
@@ -3614,8 +3645,7 @@ struct ParserChecks {
                     && afterThirtyFiveDayJump.hourlyBuckets.allSatisfy {
                         $0.tokens == 0
                     }
-                    && afterThirtyFiveDayJump.dailyBuckets.count
-                        == CodexDailyTokenUsageReader.recentDayCount
+                    && afterThirtyFiveDayJump.dailyBuckets.count == 2
                     && afterThirtyFiveDayJump.dailyBuckets.allSatisfy {
                         $0.tokens == 0
                     },
@@ -4129,6 +4159,23 @@ struct ParserChecks {
             let rootRollout = sessions.appendingPathComponent("root.jsonl")
             let forkRollout = sessions.appendingPathComponent("fork.jsonl")
             let subagentRollout = sessions.appendingPathComponent("subagent.jsonl")
+            let execRollout = sessions.appendingPathComponent("exec.jsonl")
+            let oldestHour = sessions.appendingPathComponent("oldest-hour.jsonl")
+            let expired = sessions.appendingPathComponent("expired.jsonl")
+            let execLines = [
+                sessionMeta(startedAt: historicalDay, source: "exec"),
+                token(firstHourlyStart.addingTimeInterval(-1), total: 50, last: 50),
+                token(beforeMidnight, total: 90, last: 40),
+                token(afterMidnight, total: 120, last: 30),
+                token(afterMidnight, total: 120, last: 30)
+            ]
+            try Data((execLines.joined(separator: "\n") + "\n").utf8).write(to: execRollout)
+            try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: execRollout.path)
+            for (file, date) in [(oldestHour, firstHourlyStart), (expired, firstHourlyStart.addingTimeInterval(-1))] {
+                let lines = [sessionMeta(startedAt: date, source: "exec"), token(date, total: 10, last: 10)]
+                try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: file)
+                try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+            }
             try Data((sessionMeta() + "\n").utf8).write(to: rootRollout)
             try Data((sessionMeta(forked: true) + "\n").utf8).write(to: forkRollout)
             try Data((sessionMeta(subagent: true) + "\n").utf8).write(to: subagentRollout)
@@ -4148,7 +4195,7 @@ struct ParserChecks {
             let originalCodexHome = ProcessInfo.processInfo.environment["CODEX_HOME"]
             setenv("CODEX_HOME", codexHome.path, 1)
             let discovered = try CodexDailyTokenUsageReader
-                .discoverLocalUsageRollouts(now: now, calendar: calendar)
+                .discoverLocalUsageRollouts(now: now, calendar: calendar).paths
             if let originalCodexHome {
                 setenv("CODEX_HOME", originalCodexHome, 1)
             } else {
@@ -4156,12 +4203,23 @@ struct ParserChecks {
             }
             expect(
                 discovered == [
+                    execRollout.path,
+                    oldestHour.path,
                     forkRollout.path,
                     rootRollout.path,
                     subagentRollout.path
                 ].sorted(),
-                "local rollout discovery includes roots, forks, and subagents"
+                "discovery includes exec through the oldest visible hour and skips older files"
             )
+            let execUsage = try CodexDailyTokenUsageReader.readRecentHours(
+                from: discovered + [execRollout.path], now: now, calendar: calendar,
+                priorityRolloutPaths: [execRollout.path]
+            )
+            expect(CodexDisplayPolicy.threadSourceKinds.contains("exec")
+                && execUsage.todayTokens == 30 && execUsage.dailyBuckets.map(\.tokens) == [40, 30]
+                && execUsage.hourlyBuckets.first?.tokens == 10
+                && execUsage.hourlyBuckets.reduce(Int64(0)) { $0 + $1.tokens } == 80,
+                "a listed and discovered exec contributes once, including across midnight")
         } catch {
             expect(false, "daily token usage reader: \(error.localizedDescription)")
         }

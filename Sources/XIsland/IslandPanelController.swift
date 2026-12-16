@@ -526,19 +526,13 @@ final class IslandPanelController: NSObject {
             )
         }
 
-        // NSStatusBar.system.thickness describes status-item content, not the
-        // full menu-bar reservation, and can differ substantially under display
-        // scaling. visibleFrame gives the actual top edge available to windows.
-        let measuredMenuBarHeight = max(
-            0,
-            screen.frame.maxY - screen.visibleFrame.maxY
-        )
+        // The reserved area can include a gap below the visible menu bar.
+        // Keep the full reservation for the expanded header.
+        let reservedHeight = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+        let height = viewModel.isExpanded ? reservedHeight
+            : IslandDisplaySelectionModel.compactMenuBarHeight(on: screen, reservedHeight: reservedHeight)
         let scale = max(1, screen.backingScaleFactor)
-        let pixelAlignedHeight =
-            (measuredMenuBarHeight * scale).rounded() / scale
-        return IslandLayout.compactHeight(
-            forTopRegionHeight: pixelAlignedHeight
-        )
+        return IslandLayout.compactHeight(forTopRegionHeight: (height * scale).rounded() / scale)
     }
 
     private func panelTop(on screen: NSScreen) -> CGFloat {

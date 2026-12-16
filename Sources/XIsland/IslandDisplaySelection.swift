@@ -248,6 +248,31 @@ final class IslandDisplaySelectionModel: ObservableObject {
             ?? screens.first
     }
 
+    static func compactMenuBarHeight(on screen: NSScreen, reservedHeight: CGFloat) -> CGFloat {
+        guard reservedHeight > 0, let id = displayID(for: screen),
+              let windows = CGWindowListCopyWindowInfo(
+                [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+              ) as? [[String: Any]] else { return reservedHeight }
+        return compactMenuBarHeight(in: CGDisplayBounds(id), reservedHeight: reservedHeight, windows: windows)
+    }
+
+    // Window bounds and CGDisplayBounds share a top-left origin, including
+    // negative coordinates on displays above or to the left of the main one.
+    nonisolated static func compactMenuBarHeight(
+        in display: CGRect, reservedHeight: CGFloat, windows: [[String: Any]]
+    ) -> CGFloat {
+        let menuLayer = CGWindowLevelForKey(.mainMenuWindow)
+        for window in windows {
+            guard window[kCGWindowLayer as String] as? CGWindowLevel == menuLayer,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let bar = CGRect(dictionaryRepresentation: bounds),
+                  bar.origin == display.origin, bar.width == display.width,
+                  bar.height > 0, bar.height <= reservedHeight else { continue }
+            return bar.height
+        }
+        return reservedHeight
+    }
+
     private struct ScreenRecord {
         let screen: NSScreen
         let descriptor: IslandDisplayDescriptor

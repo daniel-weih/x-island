@@ -5,6 +5,7 @@ typealias JSONObject = [String: Any]
 enum CodexDisplayPolicy {
     static let recentThreadLimit = 3
     static let recentThreadFetchLimit = 12
+    static let threadSourceKinds = ["cli", "vscode", "exec"]
     static let resetCreditExpiryWarningInterval: TimeInterval = 7 * 24 * 60 * 60
 
     static func combinedTodayTokens(codex: Int64?, agy: Int64?, kimi: Int64? = nil) -> Int64? {
@@ -20,12 +21,8 @@ enum CodexDisplayPolicy {
     /// the backing thread query. The input is already ordered by recency, so a
     /// stable partition preserves that order within both groups.
     static func visibleRecentThreads(from threads: [ThreadSummary]) -> [ThreadSummary] {
-        let active = threads.filter {
-            $0.executionState == .running || $0.executionState == .waitingForInput
-        }
-        let remaining = threads.filter {
-            $0.executionState != .running && $0.executionState != .waitingForInput
-        }
+        let active = threads.filter { $0.executionState.isActive }
+        let remaining = threads.filter { !$0.executionState.isActive }
         return Array((active + remaining).prefix(recentThreadLimit))
     }
 
@@ -391,6 +388,7 @@ struct ThreadSummary: Equatable, Sendable {
     var cwd: String?
     var rolloutPath: String?
     var updatedAt: Date?
+    var missedActivityRead = false
 }
 
 struct ThreadContextUsage: Equatable, Sendable {
@@ -439,6 +437,8 @@ enum ThreadExecutionState: Equatable, Sendable {
     case interrupted
     case failed
     case unknown
+
+    var isActive: Bool { self == .running || self == .waitingForInput }
 }
 
 struct ThreadActivitySnapshot: Equatable, Sendable {
@@ -490,7 +490,7 @@ struct CodexSnapshot: Equatable {
     /// Local model-call Token increments for the last 48 clock hours,
     /// including the current partial hour.
     var hourlyThreadTokens: [HourlyUsageBucket] = []
-    /// Local message-level Token increments for the last 30 calendar days.
+    /// Local message-level Token increments for yesterday and today.
     var dailyThreadTokens: [DailyUsageBucket] = []
     /// Compact-island activity state. This intentionally differs from the
     /// expanded header's app-server connection indicator.

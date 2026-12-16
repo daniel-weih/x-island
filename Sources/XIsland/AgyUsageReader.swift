@@ -186,7 +186,7 @@ enum AgyUsageReader {
             guard let line, line.range(of: modelResponse) != nil,
                   let row = try? decoder.decode(ModelResponse.self, from: line),
                   row.type == "PLANNER_RESPONSE", row.source == "MODEL",
-                  row.status == "DONE" || row.status == "ERROR",
+                  row.status == "DONE" || row.status == "ERROR" || row.status == "CANCELED",
                   let time = agyDate(row.createdAt), !row.model.isEmpty,
                   row.inputTokens >= 0, row.outputTokens >= 0 else { return false }
             visit(AgyModelUsage(timestamp: time, model: row.model,
