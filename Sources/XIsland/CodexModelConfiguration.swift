@@ -35,6 +35,8 @@ struct CodexModelConfiguration: Codable {
               reasoningEfforts: ["low", "medium", "high", "xhigh"], serviceTiers: []),
         .init(id: "gemini-4-carbon", displayName: "Gemini 4 Carbon",
               reasoningEfforts: ["low", "medium", "high"], serviceTiers: []),
+        .init(id: "gemini-helium", displayName: "Gemini Helium",
+              reasoningEfforts: ["minimal", "low", "medium", "high", "xhigh"], serviceTiers: []),
         .init(id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen",
               reasoningEfforts: ["low", "medium", "high", "xhigh"], serviceTiers: [])
     ]
@@ -137,10 +139,10 @@ struct CodexModelConfiguration: Codable {
         card.schemaVersion = bundled.schemaVersion
         card.unit = bundled.unit
         card.sources = bundled.sources
-        card.models = bundled.models
+        card.models = []
         card.revision = bundled.revision
         card.pricingUpdatedAt = nil
-        return card
+        return card.addingMissingBundledModels()
     }
 
     private func validated() throws -> Self {
@@ -186,8 +188,8 @@ struct CodexModelConfiguration: Codable {
         return card
     }
 
-    /// Fill missing bundled prices while preserving saved values.
-    func addingMissingBundledPricing() -> Self {
+    /// Seed new comparison models once, without replacing a refreshed price or score.
+    func addingMissingBundledModels() -> Self {
         guard let bundled = Self.bundled else { return self }
         let modelIDs = Set(models.map(\.id))
         let missingModels = bundled.models.filter { !modelIDs.contains($0.id) }
@@ -195,6 +197,16 @@ struct CodexModelConfiguration: Codable {
         var result = self
         result.models += missingModels
         result.revision = max(revision, bundled.revision)
+        // Only newly introduced models can receive a bundled score. A later
+        // successful refresh can remove coverage without reviving stale scores.
+        if let version = bundled.aaIndexVersion, aaIndexVersion == nil || aaIndexVersion == version {
+            let missing = Set(missingModels.map(\.id)).subtracting((aaScores ?? []).map(\.model))
+            let scores = (bundled.aaScores ?? []).filter { missing.contains($0.model) }
+            if !scores.isEmpty {
+                result.aaIndexVersion = version
+                result.aaScores = (aaScores ?? []) + scores
+            }
+        }
         return result
     }
 

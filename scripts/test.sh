@@ -24,7 +24,6 @@ swiftc \
     "$ROOT_DIR/Sources/XIsland/IslandQuotaProvider.swift" \
     "$ROOT_DIR/Sources/XIsland/CodexModelConfiguration.swift" \
     "$ROOT_DIR/Sources/XIsland/IslandLanguage.swift" \
-    "$ROOT_DIR/Sources/XIsland/IslandPopoverContent.swift" \
     "$ROOT_DIR/Sources/XIsland/IslandDisplaySelection.swift" \
     "$ROOT_DIR/Sources/XIsland/CodexUsageTimeline.swift" \
     "$ROOT_DIR/Sources/XIsland/CodexExecutableLocator.swift" \

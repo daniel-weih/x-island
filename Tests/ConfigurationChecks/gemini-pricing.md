@@ -100,3 +100,23 @@ Implicit caching only.
 * $0.75
 {% /table %}
 {% /tab %}
+
+## Gemini Helium {#gemini-helium}
+
+Standard
+
+<table>
+<thead>
+<tr><th>Feature</th><th>Free Tier</th><th>Paid Tier, per 1M tokens in USD</th></tr>
+</thead>
+<tbody>
+<tr><th>Input price</th><th>Free of charge</th><th>$1.50</th></tr>
+<tr><td>Output price (including thinking tokens)</td><td>Free of charge</td><td>$7.50</td></tr>
+<tr><td>Context caching price</td><td>Free of charge</td><td>$0.075
+Implicit caching only (explicit caching is not supported).</td></tr>
+</tbody>
+</table>
+
+Batch
+
+$0.75

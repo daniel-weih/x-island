@@ -41,6 +41,10 @@ struct ConfigurationChecks {
         precondition(navigation.page == .dashboard)
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         var base = try CodexModelConfiguration.decode(Data(contentsOf: root.appendingPathComponent("Sources/XIsland/Resources/ModelTokenPrices.json")))
+        checkHeliumDefaults(base)
+        // The following fixtures exercise historical AA versions.
+        base.aaIndexVersion = nil
+        base.aaScores = nil
         base.catalog = [
             .init(id: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", reasoningEfforts: ["high"], serviceTiers: ["priority"]),
             .init(id: "gpt-6.1-terra", displayName: "GPT-6.1 Terra", reasoningEfforts: ["high"], serviceTiers: []),
@@ -89,6 +93,34 @@ struct ConfigurationChecks {
         let googleScores = mixedProviders.scores.filter { $0.model == "gemini-4-neon" }
         precondition(googleScores.count == 1 && googleScores.first?.effort == "xhigh" && googleScores.first?.score == 42.125)
         precondition(mixedProviders.scores.filter { $0.model == "gpt-6.1-sol" } == newSample.scores)
+        let heliumPage = neonPage.replacingOccurrences(of: "gemini-4-neon", with: "gemini-helium")
+            .replacingOccurrences(of: "Gemini 4 Neon", with: "Gemini Helium")
+            .replacingOccurrences(of: "xhigh", with: "minimal").replacingOccurrences(of: "Xhigh", with: "Minimal")
+            .replacingOccurrences(of: #"\"level\":60"#, with: #"\"level\":10"#)
+        let wrongScore = heliumPage.replacingOccurrences(of: "42.125", with: "81")
+        let heliumVariants = heliumPage + wrongScore.replacingOccurrences(of: "google", with: "openai")
+            + wrongScore.replacingOccurrences(of: "gemini-helium", with: "gemini-4-helium")
+            + wrongScore.replacingOccurrences(of: "Gemini Helium", with: "Gemini Hydrogen")
+        let helium = try await fetchSample(heliumVariants, pages: ["/models/gemini-helium": heliumVariants])
+        precondition(helium.issues.isEmpty && helium.scores.count == 1)
+        precondition(helium.scores[0].model == "gemini-helium" && helium.scores[0].effort == "minimal")
+        precondition(helium.scores[0].score == 42.125 && helium.scores[0].effortLevel == 10)
+        let levels = ["minimal", "low", "medium", "high", "xhigh"]
+        let allLevels = levels.enumerated().map { i, effort in
+            heliumPage.replacingOccurrences(of: "minimal", with: effort)
+                .replacingOccurrences(of: "Minimal", with: effort.capitalized)
+                .replacingOccurrences(of: #"\"level\":10"#, with: #"\"level\":\#((i + 1) * 10)"#)
+                .replacingOccurrences(of: "42.125", with: String(20 + i))
+        }.joined()
+        let fullHelium = try await fetchSample(heliumPage, pages: ["/models/gemini-helium": allLevels])
+        precondition(fullHelium.issues.isEmpty && fullHelium.scores.map(\.effort) == levels)
+        precondition(fullHelium.scores.compactMap(\.score) == [20, 21, 22, 23, 24])
+        let allCached = try fullHelium.applying(to: base, at: Date())
+        let fewer = try helium.applying(to: allCached, at: Date())
+        precondition(fewer.aaScores == helium.scores)
+        let failedHelium = try await fetchSample(heliumPage + currentFixture, pages: [solPath: currentFixture])
+        let retainedHelium = try failedHelium.applying(to: allCached, at: Date())
+        precondition(retainedHelium.aaScores?.filter { $0.model == "gemini-helium" } == fullHelium.scores)
         let nextPage = currentFixture.replacingOccurrences(of: "v5.0.2", with: "v5.0.10")
         let retiredDefinition = nextPage.replacingOccurrences(of: "false", with: "true")
         let activeIndex = try await fetchSample(currentFixture + retiredDefinition, pages: [solPath: currentFixture + retiredDefinition])
@@ -175,8 +207,8 @@ struct ConfigurationChecks {
             fatalError("Mismatched score versions accepted")
         } catch {}
         var aaTable = base
-        let googleIDs = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]
-        let googlePriceOrder = ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]
+        let googleIDs = ["gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen"]
+        let googlePriceOrder = ["gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"]
         aaTable.catalog = ["gpt-6.9-sol", "gpt-6.10-sol", "gpt-6-terra", "gpt-6-luna"].map {
             .init(id: $0, displayName: $0, reasoningEfforts: ["low", "high"], serviceTiers: [])
         }
@@ -247,6 +279,7 @@ struct ConfigurationChecks {
         precondition(updated.rate(for: "gpt-5.4-mini") == .init(input: 0.75, cachedInput: 0.075, output: 4.50))
         precondition(updated.rate(for: "gemini-4-neon") == .init(input: 3, cachedInput: 0.15, output: 15))
         precondition(updated.rate(for: "gemini-4-carbon") == .init(input: 4, cachedInput: 0.20, output: 20))
+        precondition(updated.rate(for: "gemini-helium") == .init(input: 1.50, cachedInput: 0.075, output: 7.50))
         precondition(updated.rate(for: "gemini-4-hydrogen") == .init(input: 1.50, cachedInput: 0.075, output: 7.50))
         let newGoogle = """
         ## Gemini 4 Neon {#gemini-4-neon}
@@ -275,9 +308,9 @@ struct ConfigurationChecks {
             catch {}
         }
         var repricedGemini = fixture
-        repricedGemini.gemini = fixture.gemini.replacingOccurrences(of: "$7.50", with: "$25.00")
+        repricedGemini.gemini = fixture.gemini.replacingOccurrences(of: "* $7.50", with: "* $25.00")
         let repriced = try CodexConfigurationRefresh.applyingPricing(repricedGemini, to: updated, now: now)
-        precondition(repriced.pricingModels.suffix(3).map(\.id) == ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"])
+        precondition(repriced.pricingModels.suffix(4).map(\.id) == ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon", "gemini-helium"])
         precondition(updated.fastModels.map(\.id) == ["gpt-6.1-sol", "gpt-fixture"])
         let groupedNow = ISO8601DateFormatter().date(from: "2026-11-19T08:00:00Z")!
         var newCatalog = base
@@ -301,6 +334,10 @@ struct ConfigurationChecks {
         let invalidOpenAIPages = ["<html>Sign in</html>",
                                  fixture.openAI.replacingOccurrences(of: "$8.00", with: "-$8.00"),
                                  fixture.openAI.replacingOccurrences(of: "Prices per 1M tokens.", with: "Credits per 1M tokens.")]
+        for badHelium in [fixture.gemini.replacingOccurrences(of: "<td>$0.075", with: "<td>Unavailable"),
+                          fixture.gemini.replacingOccurrences(of: "\nStandard\n", with: "\nPriority\n")] {
+            precondition((try? CodexConfigurationRefresh.geminiPrice(badHelium, modelID: "gemini-helium")) == nil)
+        }
         let missingGeminiCache = fixture.gemini.replacingOccurrences(of: "* $0.075", with: "* Unknown")
         let invalidPages = invalidOpenAIPages.map { CodexConfigurationRefresh.PricingPages(openAI: $0, gemini: fixture.gemini) }
             + [missingTokenRateCell, .init(openAI: fixture.openAI, gemini: missingGeminiCache)]
@@ -356,6 +393,11 @@ struct ConfigurationChecks {
         oldCredits["updateIntervalDays"] = 13
         oldCredits["pricingUpdatedAt"] = now.timeIntervalSinceReferenceDate
         oldCredits["catalogUpdatedAt"] = now.timeIntervalSinceReferenceDate
+        var oldCreditsWithCurrentIndex = oldCredits
+        oldCreditsWithCurrentIndex["aaScores"] = []
+        oldCreditsWithCurrentIndex["aaIndexVersion"] = "v5.1"
+        let migratedCurrent = try CodexModelConfiguration.decode(JSONSerialization.data(withJSONObject: oldCreditsWithCurrentIndex))
+        precondition(migratedCurrent.aaScores?.filter { $0.model == "gemini-helium" }.count == 5)
         let legacyPricesFile = folder.appendingPathComponent("old-credits.json")
         try JSONSerialization.data(withJSONObject: oldCredits).write(to: legacyPricesFile)
         let migratedPrices = CodexConfigurationService(fileURL: legacyPricesFile, readModelCache: { nil }, clock: { now })

@@ -176,7 +176,7 @@ swift run x-island --render-preview dist/previews
 - The Background switch beside the color themes defaults to on and is saved independently, so any theme can keep its colors without showing the background image.
 - Codex account plan, plus the compact model name (for example `5.6-Sol`), reasoning effort, and speed tier for recent sessions. Running sessions appear first, with GPT, Gemini, and Kimi logos identifying the provider.
 - Near-real-time execution state for the three most recent threads: running, idle, interrupted, or failed
-- Cumulative token usage for the three most recent threads, with input, cached-input, output, and reasoning-output details on hover
+- Hover over a session’s token count to see input, cache reads, and output. Codex also shows reasoning tokens, Antigravity shows calls with reported usage, and Kimi Code shows cache writes for the main agent.
 - Opening a thread in the Codex App by clicking its row through the official `codex://threads/<thread-id>` deep link
 - Thread list and execution state refresh every second, and limits and account statistics refresh every 5 minutes; there is no menu bar icon or manual-show entry point
 - Expanding the island also refreshes limits if at least 1 minute has passed since the last refresh

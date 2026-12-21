@@ -21,7 +21,6 @@ struct ParserChecks {
         checkHeaderTokenCounts()
         checkTaskCompletionTransitions()
         checkVisibleThreadPriority()
-        checkLivePopoverContent()
         checkAccountUsageThreadAndModel()
         checkPlanBadgeLabels()
         checkLanguageResolution()
@@ -615,73 +614,6 @@ struct ParserChecks {
                 > CodexDisplayPolicy.recentThreadLimit,
             "thread query keeps a wider candidate set than the visible dashboard"
         )
-    }
-
-    private static func checkLivePopoverContent() {
-        var snapshot = CodexSnapshot.initial
-        var usage = ThreadTokenUsage(inputTokens: 100, cachedInputTokens: 0,
-            outputTokens: 10, reasoningOutputTokens: 0, totalTokens: 110,
-            contextTokensUsed: 110, contextWindowTokens: 1000)
-        var thread = ThreadSummary(id: "hovered", title: "Task", status: "idle",
-            clientSource: .app, model: nil, reasoningEffort: nil, serviceTier: nil,
-            serviceTierSource: nil, tokenUsage: usage, executionState: .idle,
-            cwd: nil, rolloutPath: nil, updatedAt: nil)
-        snapshot.recentThreads = [thread]
-        let token = IslandPopoverContent.token(threadID: thread.id, rank: 0, usage: usage)
-        let context = IslandPopoverContent.context(threadID: thread.id, rank: 0, usage: usage)
-
-        // Keep the original hover selection while a refresh changes its values.
-        usage.totalTokens = 500
-        usage.contextTokensUsed = 300
-        thread.tokenUsage = usage
-        snapshot.recentThreads = [thread]
-        expect(token.resolved(in: snapshot) == .token(threadID: thread.id, rank: 0, usage: usage),
-               "stationary token tooltips reflect new counters without a mouse event")
-        expect(context.resolved(in: snapshot) == .context(threadID: thread.id, rank: 0, usage: usage),
-               "stationary context tooltips reflect new context usage")
-        let mixed = IslandPopoverContent.context(threadID: thread.id, rank: 1, usage: nil)
-        expect(mixed.resolved(in: snapshot, dashboardThreads: [nil, thread])
-               == .context(threadID: thread.id, rank: 1, usage: usage),
-               "a Codex tooltip can follow a row below a recent AGY session")
-        expect(context.resolved(in: snapshot, dashboardThreads: [nil, thread]) == nil,
-               "an AGY insertion dismisses a Codex tooltip from its old row")
-        let agyContext = IslandPopoverContent.sessionContext(id: "agy-example", rank: 1, usage: nil, showsLastCall: true)
-        let agyUsage = ThreadContextUsage(used: 495_000, capacity: 512_000)
-        expect(agyContext.resolved(in: snapshot) { rank in
-            rank == 1 ? ("agy-example", agyUsage) : nil
-        } == .sessionContext(id: "agy-example", rank: 1, usage: agyUsage, showsLastCall: true),
-               "an AGY context popover reads the latest usage from the hovered session")
-        expect(agyContext.resolved(in: snapshot) { rank in
-            rank == 1 ? ("a-different-session", agyUsage) : nil
-        } == nil, "moving an AGY session dismisses the popover anchored to its old row")
-        let kimiContext = IslandPopoverContent.sessionContext(id: "kimi-example", rank: 1, usage: nil, showsLastCall: false)
-        expect(kimiContext.resolved(in: snapshot) { _ in ("agy-example", agyUsage) } == nil,
-               "moving a Kimi session dismisses its context popover even when another provider occupies its row")
-        snapshot.recentThreads[0].tokenUsage = nil
-        expect(token.resolved(in: snapshot) == nil,
-               "lost usage dismisses a token tooltip instead of retaining stale counters")
-        expect(context.resolved(in: snapshot) == .context(threadID: thread.id, rank: 0, usage: nil),
-               "context tooltips can return to the unavailable state")
-
-        var active = thread
-        active.id = "new-active"
-        active.executionState = .running
-        snapshot.recentThreads = [thread, active]
-        expect(token.resolved(in: snapshot) == nil && context.resolved(in: snapshot) == nil,
-               "active-thread reprioritization dismisses tooltips anchored to the previous row")
-        snapshot.recentThreads = []
-        expect(context.resolved(in: snapshot) == nil, "removed threads dismiss their tooltips")
-
-        let oldReset = ResetCreditSummary(availableCount: 3, earliestExpiration: nil)
-        let reset = IslandPopoverContent.reset(oldReset)
-        let newReset = ResetCreditSummary(availableCount: 1, earliestExpiration: Date(timeIntervalSince1970: 2_000_000_000))
-        snapshot.resetCredits = newReset
-        expect(reset.resolved(in: snapshot) == .reset(newReset),
-               "stationary reset tooltips update the count and expiration")
-        snapshot.resetCredits = .empty
-        expect(reset.resolved(in: snapshot) == nil, "exhausted reset credits dismiss their tooltip")
-        snapshot.resetCredits = nil
-        expect(reset.resolved(in: snapshot) == nil, "unavailable reset credits dismiss their tooltip")
     }
 
     private static func checkTaskCompletionTransitions() {

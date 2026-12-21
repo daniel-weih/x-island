@@ -174,6 +174,11 @@ private struct IslandPopoverPlacement {
 }
 
 private extension IslandPopoverContent {
+    var isTokenDetail: Bool {
+        if case .token = self { return true }
+        return false
+    }
+
     func size(for language: IslandInterfaceLanguage) -> CGSize {
         switch self {
         case .token(_, _, let usage):
@@ -181,7 +186,7 @@ private extension IslandPopoverContent {
                 for: usage,
                 language: language
             )
-        case .context, .sessionContext: return ContextWindowPopover.size
+        case .context: return ContextWindowPopover.size
         case .reset(let summary):
             return ResetExpirationPopover.size(
                 for: summary,
@@ -201,6 +206,7 @@ private func islandPopoverPlacement(
     popoverSize: CGSize,
     canvasSize: CGSize,
     displayScale: CGFloat,
+    isTokenDetail: Bool,
     margin: CGFloat = 7,
     pointerGap: CGFloat = 8
 ) -> IslandPopoverPlacement {
@@ -210,19 +216,34 @@ private func islandPopoverPlacement(
 
     let availableWidth = max(1, canvasSize.width - margin * 2)
     let availableHeight = max(1, canvasSize.height - margin * 2)
-    let fittedScale = min(
+    var fittedScale = min(
         1,
         availableWidth / max(1, popoverSize.width),
         availableHeight / max(1, popoverSize.height)
     )
+    // The token anchor is the left edge of the amount. Prefer full size to
+    // its left, then above or below the row. Compact panels may need scaling.
+    let left = pointer.x - pointerGap - margin
+    let rowInset = IslandLayout.conversationRowHeight / 2 + margin
+    let above = pointer.y - rowInset
+    let below = canvasSize.height - pointer.y - rowInset
+    let horizontal = left / max(1, popoverSize.width)
+    if isTokenDetail {
+        let vertical = max(above, below) / max(1, popoverSize.height)
+        if max(horizontal, vertical) > 0 {
+            fittedScale = min(fittedScale, max(horizontal, vertical))
+        }
+    }
     let scaledWidth = popoverSize.width * fittedScale
     let scaledHeight = popoverSize.height * fittedScale
 
     let leftCenter = pointer.x - pointerGap - scaledWidth / 2
     let rightCenter = pointer.x + pointerGap + scaledWidth / 2
-    let prefersLeft = leftCenter - scaledWidth / 2 >= margin
+    let prefersLeft = horizontal >= fittedScale
     let desiredX = prefersLeft ? leftCenter : rightCenter
-    let desiredY = pointer.y
+    let offset = (IslandLayout.conversationRowHeight + scaledHeight) / 2
+    let desiredY = isTokenDetail && !prefersLeft
+        ? pointer.y + (above >= below ? -offset : offset) : pointer.y
 
     func clamp(_ value: CGFloat, lower: CGFloat, upper: CGFloat) -> CGFloat {
         guard lower <= upper else { return (lower + upper) / 2 }
@@ -313,12 +334,15 @@ private func islandCursorTooltipPlacement(
     )
 }
 
-private func islandDefaultTokenPopoverPointer(rank: Int, canvasSize: CGSize) -> CGPoint {
+private func islandDefaultTokenPopoverPointer(
+    rank: Int, canvasSize: CGSize, language: IslandInterfaceLanguage
+) -> CGPoint {
+    let trailing = language == .chinese ? IslandLayout.compactThreadTrailingColumnWidth : IslandLayout.threadTrailingColumnWidth
     let rowsTop = canvasSize.height
         - IslandLayout.expandedBottomPadding
         - IslandLayout.recentConversationsHeight
     return CGPoint(
-        x: canvasSize.width - 80,
+        x: canvasSize.width - IslandLayout.contentHorizontalInset - trailing - 8 - IslandLayout.threadTokenColumnWidth,
         y: rowsTop + (CGFloat(rank) + 0.5) * IslandLayout.conversationRowHeight
     )
 }
@@ -431,7 +455,7 @@ struct IslandView: View {
     private let previewKimiSessions: [KimiSession]
     private let previewKimiLocalUsage: KimiLocalUsage
     private let onCopyScreenshot: () -> Bool
-    private let readContextPointer: () -> CGPoint?
+    private let readContextPointer: (() -> CGPoint?)?
     private let usesTimelineUpdates: Bool
     @State private var contextPointer: CGPoint?
 
@@ -460,7 +484,7 @@ struct IslandView: View {
         previewKimiLocalUsage: KimiLocalUsage = .init(),
         launchAtLoginBackend: LaunchAtLoginBackend = .live,
         onCopyScreenshot: @escaping () -> Bool = { false },
-        readContextPointer: @escaping () -> CGPoint? = { nil },
+        readContextPointer: (() -> CGPoint?)? = nil,
         usesTimelineUpdates: Bool = true
     ) {
         self.viewModel = viewModel
@@ -503,30 +527,14 @@ struct IslandView: View {
             codex: viewModel.snapshot.recentThreads, agy: previewAgyLocalUsage?.sessions ?? [:], runningAgy: previewAgySessions,
             kimi: previewKimiSessions, enabledProviders: Set(navigation.enabledProviders)
         ).prefix(CodexDisplayPolicy.recentThreadLimit)
-        let visibleThreads = visibleConversations.map(\.codexThread)
-        if let threadID = initialHoveredContextThreadID,
-           let content = visibleConversations.enumerated().first(where: { _, conversation in
-               conversation.id == threadID || conversation.codexThread?.id == threadID
-           }).flatMap({ rank, conversation -> IslandPopoverContent? in
-               switch conversation {
-               case .codex(let thread):
-                   return .context(threadID: thread.id, rank: rank, usage: thread.tokenUsage)
-               case .agy(_, let details, _):
-                   return .sessionContext(id: conversation.id, rank: rank, usage: details?.contextWindow, showsLastCall: true)
-               case .kimi(let session):
-                   return .sessionContext(id: conversation.id, rank: rank, usage: session.contextWindow, showsLastCall: false)
-               }
-           }) {
+        func previewRow(_ id: String) -> (offset: Int, element: DashboardConversation)? {
+            visibleConversations.enumerated().first { _, row in row.id == id || row.codexThread?.id == id }
+        }
+        if let id = initialHoveredContextThreadID, let (rank, row) = previewRow(id) {
+            self.initialPopover = IslandPopoverPresentation(content: row.contextPopover(at: rank), pointer: nil)
+        } else if let id = initialHoveredTokenThreadID, let (rank, row) = previewRow(id),
+                  let content = row.tokenPopover(at: rank) {
             self.initialPopover = IslandPopoverPresentation(content: content, pointer: nil)
-        } else if let threadID = initialHoveredTokenThreadID,
-           let rank = visibleThreads.firstIndex(where: {
-               $0?.id == threadID
-           }),
-           let usage = visibleThreads[rank]?.tokenUsage {
-            self.initialPopover = IslandPopoverPresentation(
-                content: .token(threadID: threadID, rank: rank, usage: usage),
-                pointer: nil
-            )
         } else if initialResetSummaryHover,
                   let summary = viewModel.snapshot.resetCredits {
             self.initialPopover = IslandPopoverPresentation(
@@ -605,15 +613,8 @@ struct IslandView: View {
         .onChange(of: viewModel.snapshot.recentThreads) { threads in
             handleThreadStateChanges(threads)
         }
-        .onChange(of: viewModel.snapshot) { _ in
-            if let activePopover, resolvePopover(activePopover.content) == nil {
-                hidePopover()
-            }
-        }
-        .onChange(of: dashboardConversations.map(\.id)) { _ in
-            if let activePopover, resolvePopover(activePopover.content) == nil {
-                hidePopover()
-            }
+        .onChange(of: activePopover.map { resolvePopover($0.content) == nil } ?? false) { invalid in
+            if invalid, let activePopover, resolvePopover(activePopover.content) == nil { hidePopover() }
         }
         .task(id: isIslandSettingsPresented) {
             guard usesTimelineUpdates else { return }
@@ -720,7 +721,7 @@ struct IslandView: View {
     private var kimiSessions: [KimiSession] { usesTimelineUpdates ? kimiSnapshot.sessions : previewKimiSessions }
     private var kimiLocalUsage: KimiLocalUsage { usesTimelineUpdates ? kimiSnapshot.usage : previewKimiLocalUsage }
     private var tracksContextPointer: Bool {
-        usesTimelineUpdates && viewModel.isExpanded && navigation.page == .dashboard
+        readContextPointer != nil && viewModel.isExpanded && navigation.page == .dashboard
     }
     private var agyLocalUsageScope: AgyLocalUsageReader.Scope {
         guard viewModel.isExpanded, navigation.page == .dashboard else { return .today }
@@ -766,7 +767,7 @@ struct IslandView: View {
     }
 
     private func pollContextPointer() async {
-        guard tracksContextPointer else {
+        guard tracksContextPointer, let readContextPointer else {
             contextPointer = nil
             return
         }
@@ -780,17 +781,10 @@ struct IslandView: View {
     }
 
     private func resolvePopover(_ content: IslandPopoverContent) -> IslandPopoverContent? {
-        if case .reset = content, !navigation.showsQuota(.codex) { return nil }
-        let conversations = dashboardConversations
-        return content.resolved(in: viewModel.snapshot, dashboardThreads: conversations.map(\.codexThread)) { rank in
-            guard conversations.indices.contains(rank) else { return nil }
-            let conversation = conversations[rank]
-            switch conversation {
-            case .agy(_, let details, _): return (conversation.id, details?.contextWindow)
-            case .kimi(let session): return (conversation.id, session.contextWindow)
-            case .codex: return nil
-            }
-        }
+        content.resolved(
+            in: dashboardConversations,
+            resetCredits: navigation.showsQuota(.codex) ? viewModel.snapshot.resetCredits : nil
+        )
     }
 
     private static func threadStates(
@@ -846,7 +840,8 @@ struct IslandView: View {
                     pointer: pointer,
                     popoverSize: popoverSize,
                     canvasSize: canvasSize,
-                    displayScale: displayScale
+                    displayScale: displayScale,
+                    isTokenDetail: content.isTokenDetail
                 )
 
                 popoverView(for: content)
@@ -951,9 +946,7 @@ struct IslandView: View {
         switch content {
         case .token(_, _, let usage):
             TokenUsageDetailPopover(usage: usage)
-        case .context(_, _, let usage):
-            ContextWindowPopover(usage: usage?.contextWindow)
-        case .sessionContext(_, _, let usage, let showsLastCall):
+        case .context(_, _, let usage, let showsLastCall):
             ContextWindowPopover(usage: usage, showsLastCall: showsLastCall)
         case .reset(let summary):
             ResetExpirationPopover(summary: summary)
@@ -968,9 +961,10 @@ struct IslandView: View {
         case .token(_, let rank, _):
             return islandDefaultTokenPopoverPointer(
                 rank: rank,
-                canvasSize: canvasSize
+                canvasSize: canvasSize,
+                language: interfaceLanguage
             )
-        case .context(_, let rank, _), .sessionContext(_, let rank, _, _):
+        case .context(_, let rank, _, _):
             return islandDefaultContextPopoverPointer(
                 rank: rank,
                 canvasSize: canvasSize
@@ -1619,41 +1613,30 @@ struct IslandView: View {
     ) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(conversations.enumerated()), id: \.element.id) { index, conversation in
+                let onContextHover: (Bool, CGPoint?) -> Void = { hovering, pointer in
+                    updateSessionHover(conversation.contextPopover(at: index), hovering: hovering, pointer: pointer)
+                }
+                let tokens = ThreadTokenUsageView(conversation: conversation) { hovering, pointer in
+                    guard let content = conversation.tokenPopover(at: index) else { return }
+                    updateSessionHover(content, hovering: hovering, pointer: pointer)
+                }
                 Group {
                     switch conversation {
                     case .codex(let thread):
                         ConversationRow(
-                            thread: thread,
-                            rank: index,
-                            activityBucketCount: activityBucketCount,
-                            reasoningColumnWidth: reasoningColumnWidth,
-                            onContextHover: { hovering, pointer in
-                                updateContextHover(.context(threadID: thread.id, rank: index, usage: thread.tokenUsage),
-                                                   hovering: hovering, pointer: pointer)
-                            },
-                            onTokenHover: { hovering, pointer in
-                                updateTokenHover(thread: thread, rank: index, hovering: hovering, pointer: pointer)
-                            },
-                            onOpen: { CodexLauncher.openThread(threadID: thread.id) }
+                            thread: thread, rank: index, activityBucketCount: activityBucketCount,
+                            reasoningColumnWidth: reasoningColumnWidth, onContextHover: onContextHover,
+                            tokens: tokens, onOpen: { CodexLauncher.openThread(threadID: thread.id) }
                         )
                     case .agy(_, let details, let running):
                         AgyConversationRow(
-                            details: details,
-                            running: running,
-                            activityBucketCount: activityBucketCount,
-                            reasoningColumnWidth: reasoningColumnWidth,
-                            onContextHover: { hovering, pointer in
-                                updateContextHover(.sessionContext(id: conversation.id, rank: index, usage: details?.contextWindow,
-                                                                    showsLastCall: true), hovering: hovering, pointer: pointer)
-                            }
+                            details: details, running: running, activityBucketCount: activityBucketCount,
+                            reasoningColumnWidth: reasoningColumnWidth, onContextHover: onContextHover, tokens: tokens
                         )
                     case .kimi(let session):
                         KimiConversationRow(
-                            session: session, activityBucketCount: activityBucketCount, reasoningColumnWidth: reasoningColumnWidth,
-                            onContextHover: { hovering, pointer in
-                                updateContextHover(.sessionContext(id: conversation.id, rank: index, usage: session.contextWindow,
-                                                                    showsLastCall: false), hovering: hovering, pointer: pointer)
-                            }
+                            session: session, activityBucketCount: activityBucketCount,
+                            reasoningColumnWidth: reasoningColumnWidth, onContextHover: onContextHover, tokens: tokens
                         )
                     }
                 }
@@ -1777,26 +1760,7 @@ struct IslandView: View {
         )
     }
 
-    private func updateTokenHover(
-        thread: ThreadSummary,
-        rank: Int,
-        hovering: Bool,
-        pointer: CGPoint?
-    ) {
-        if hovering, let usage = thread.tokenUsage, let pointer {
-            showPopover(
-                IslandPopoverPresentation(
-                    content: .token(threadID: thread.id, rank: rank, usage: usage),
-                    pointer: pointer
-                )
-            )
-        } else if case .token(let threadID, _, _) = activePopover?.content,
-                  threadID == thread.id {
-            hidePopover()
-        }
-    }
-
-    private func updateContextHover(
+    private func updateSessionHover(
         _ content: IslandPopoverContent,
         hovering: Bool,
         pointer: CGPoint?
@@ -2717,7 +2681,7 @@ private struct ConversationRow: View {
     let activityBucketCount: Int
     let reasoningColumnWidth: CGFloat
     let onContextHover: (Bool, CGPoint?) -> Void
-    let onTokenHover: (Bool, CGPoint?) -> Void
+    let tokens: ThreadTokenUsageView
     let onOpen: () -> Void
     @Environment(\.islandInterfaceLanguage) private var language
     @State private var isHovered = false
@@ -2763,10 +2727,7 @@ private struct ConversationRow: View {
                         onContextHover: onContextHover
                     )
 
-                    ThreadTokenUsageView(
-                        usage: thread.tokenUsage,
-                        onHoverChange: onTokenHover
-                    )
+                    tokens
 
                     Spacer(minLength: 0)
 
@@ -2902,6 +2863,7 @@ private struct AgyConversationRow: View {
     let activityBucketCount: Int
     let reasoningColumnWidth: CGFloat
     let onContextHover: (Bool, CGPoint?) -> Void
+    let tokens: ThreadTokenUsageView
     @Environment(\.islandInterfaceLanguage) private var language
 
     var body: some View {
@@ -2950,13 +2912,7 @@ private struct AgyConversationRow: View {
                     .frame(width: ThreadConfigurationView.columnWidth(for: density, reasoningWidth: reasoningColumnWidth),
                            alignment: .leading)
 
-                    Text(details?.reportedCounts.map { compactTokenCount($0.totalTokens) } ?? "—")
-                        .font(.system(size: IslandTypography.body, weight: .medium, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.40))
-                        .minimumScaleFactor(0.7)
-                        .frame(width: IslandLayout.threadTokenColumnWidth, alignment: .trailing)
-                        .help(details?.reportedCounts.map { agyTokenBreakdown($0, language: language) } ?? "")
+                    tokens
 
                     Spacer(minLength: 0)
 
@@ -2986,6 +2942,7 @@ private struct KimiConversationRow: View {
     let activityBucketCount: Int
     let reasoningColumnWidth: CGFloat
     let onContextHover: (Bool, CGPoint?) -> Void
+    let tokens: ThreadTokenUsageView
     @Environment(\.islandInterfaceLanguage) private var language
 
     var body: some View {
@@ -3034,17 +2991,7 @@ private struct KimiConversationRow: View {
                     .frame(width: ThreadConfigurationView.columnWidth(for: density, reasoningWidth: reasoningColumnWidth),
                            alignment: .leading)
 
-                    if let usage = session.tokenUsage {
-                        Text(usage.totalTokens.map(compactTokenCount) ?? "—")
-                            .font(.system(size: IslandTypography.body, weight: .medium, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(.white.opacity(0.40))
-                            .minimumScaleFactor(0.7)
-                            .frame(width: IslandLayout.threadTokenColumnWidth, alignment: .trailing)
-                            .help(tokenBreakdown(usage))
-                    } else {
-                        Color.clear.frame(width: IslandLayout.threadTokenColumnWidth)
-                    }
+                    tokens
 
                     Spacer(minLength: 0)
 
@@ -3066,16 +3013,6 @@ private struct KimiConversationRow: View {
         .accessibilityIdentifier(session.state == .running ? "kimi-running-session" : "kimi-recent-session")
     }
 
-    private func tokenBreakdown(_ usage: KimiSessionTokenUsage) -> String {
-        let input = chartTokenCount(usage.inputOther)
-        let cacheRead = usage.inputCacheRead.map(chartTokenCount) ?? "—"
-        let cacheWrite = chartTokenCount(usage.inputCacheCreation)
-        let output = chartTokenCount(usage.output)
-        return language.text(
-            "主 Agent 累计词元\n输入 \(input) · 缓存读取 \(cacheRead) · 缓存写入 \(cacheWrite) · 输出 \(output)",
-            "Main agent session tokens\nInput \(input) · Cache read \(cacheRead) · Cache write \(cacheWrite) · Output \(output)"
-        )
-    }
 }
 
 private struct ThreadProviderLogo: View {
@@ -3461,6 +3398,16 @@ private struct ThreadConfigurationView: View {
 
 }
 
+private extension View {
+    // The panel stays non-key. Both cells use the dashboard's existing pointer
+    // sample, including when the window receives no mouse-moved events.
+    func sessionHover(anchor: CGPoint?, notify: @escaping (Bool, CGPoint?) -> Void) -> some View {
+        onChange(of: anchor) { point in notify(point != nil, point) }
+            .onAppear { if let anchor { notify(true, anchor) } }
+            .onDisappear { if anchor != nil { notify(false, nil) } }
+    }
+}
+
 private struct ThreadContextWindowStatusView: View {
     private static let diameter: CGFloat = 11
     private static let strokeWidth: CGFloat = 2.2
@@ -3477,15 +3424,8 @@ private struct ThreadContextWindowStatusView: View {
 
             contextRing
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onChange(of: isHovered) { hovered in
-                    onHoverChange(hovered, hovered ? CGPoint(x: frame.midX, y: frame.midY) : nil)
-                }
-                .onAppear {
-                    if isHovered { onHoverChange(true, CGPoint(x: frame.midX, y: frame.midY)) }
-                }
-                .onDisappear {
-                    if isHovered { onHoverChange(false, nil) }
-                }
+                .sessionHover(anchor: isHovered ? CGPoint(x: frame.midX, y: frame.midY) : nil,
+                              notify: onHoverChange)
         }
         .frame(width: ThreadConfigurationView.contextWidth, height: 20)
         .accessibilityElement(children: .ignore)
@@ -3560,107 +3500,137 @@ private struct ThreadFastStatusIconView: View {
 }
 
 private struct ThreadTokenUsageView: View {
-    let usage: ThreadTokenUsage?
+    let conversation: DashboardConversation
     let onHoverChange: (Bool, CGPoint?) -> Void
     @Environment(\.islandInterfaceLanguage) private var language
-    @State private var isPointerInside = false
+    @Environment(\.islandContextPointer) private var pointer
 
     var body: some View {
         GeometryReader { proxy in
+            let usage = conversation.sessionTokens
+            let frame = proxy.frame(in: .named(IslandCoordinateSpace.name))
+            let isHovered = usage != nil && (pointer.map { frame.contains($0) } ?? false)
             Group {
                 if let usage {
-                    Text(compactTokenCount(usage.totalTokens))
-                        .font(.system(size: IslandTypography.body, weight: .medium, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.31))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .accessibilityLabel(
-                            tokenUsageHelp(usage, language: language)
-                        )
+                    Text(usage.totalTokens.map(compactTokenCount) ?? "—")
+                        .accessibilityLabel(TokenUsageText(usage, language: language).accessibility)
+                } else if case .agy = conversation {
+                    Text("—")
+                        .accessibilityLabel(language.text("暂无用量", "Usage unavailable"))
                 } else {
-                    Color.clear
-                        .accessibilityHidden(true)
+                    Color.clear.accessibilityHidden(true)
                 }
             }
+            .font(.system(size: IslandTypography.body, weight: .medium, design: .monospaced))
+            .monospacedDigit()
+            .foregroundStyle(.white.opacity(0.40))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             .contentShape(Rectangle())
-            .onContinuousHover { phase in
-                guard usage != nil else { return }
-                switch phase {
-                case .active(let location):
-                    let localFrame = proxy.frame(
-                        in: .named(IslandCoordinateSpace.name)
-                    )
-                    isPointerInside = true
-                    onHoverChange(
-                        true,
-                        CGPoint(
-                            x: localFrame.minX + location.x,
-                            y: localFrame.minY + location.y
-                        )
-                    )
-                case .ended:
-                    guard isPointerInside else { return }
-                    isPointerInside = false
-                    onHoverChange(false, nil)
-                }
-            }
+            .sessionHover(anchor: isHovered ? CGPoint(x: frame.minX, y: frame.midY) : nil,
+                          notify: onHoverChange)
         }
         .frame(width: IslandLayout.threadTokenColumnWidth, height: 20)
+    }
+}
+
+private struct TokenUsageText {
+    let title: String
+    let total: String
+    let input: String
+    let cacheLabel: String
+    let cache: String
+    let output: String
+    let extraLabel: String
+    let extra: String
+    let accessibility: String
+
+    init(_ usage: SessionTokenUsage, language: IslandInterfaceLanguage) {
+        total = usage.totalTokens.map { exactTokenCount($0) + language.text(" 词元", " Tokens") } ?? "—"
+        switch usage {
+        case .codex(let counts):
+            title = language.text("累计消耗", "TOTAL USAGE")
+            input = exactTokenCount(counts.inputTokens)
+            cacheLabel = language.text("缓存", "Cache")
+            cache = exactTokenCount(counts.cachedInputTokens)
+            output = exactTokenCount(counts.outputTokens)
+            extraLabel = language.text("推理", "Reasoning")
+            extra = exactTokenCount(counts.reasoningOutputTokens)
+            accessibility = language.text(
+                "\(title) \(total)，输入 \(input)，其中缓存 \(cache)，输出 \(output)，其中推理 \(extra)",
+                "\(total), input \(input) including \(cache) cached, output \(output) including \(extra) reasoning"
+            )
+            return
+        case .agy(let counts):
+            title = language.text("累计消耗", "TOTAL USAGE")
+            input = exactTokenCount(counts.input)
+            cacheLabel = language.text("缓存命中", "Cache read")
+            cache = exactTokenCount(counts.cacheRead)
+            output = exactTokenCount(counts.output)
+            extraLabel = language.text("调用次数", "Calls")
+            extra = exactTokenCount(Int64(counts.calls))
+        case .kimi(let counts):
+            title = language.text("主 Agent 累计", "MAIN AGENT USAGE")
+            input = exactTokenCount(counts.inputOther)
+            cacheLabel = language.text("缓存读取", "Cache read")
+            cache = counts.inputCacheRead.map(exactTokenCount) ?? "—"
+            output = exactTokenCount(counts.output)
+            extraLabel = language.text("缓存写入", "Cache write")
+            extra = exactTokenCount(counts.inputCacheCreation)
+        }
+        let unavailable = language.text("未知", "unavailable")
+        let spokenTotal = usage.totalTokens == nil ? unavailable : total
+        let spokenCache: String
+        if case .kimi(let counts) = usage, counts.inputCacheRead == nil {
+            spokenCache = unavailable
+        } else {
+            spokenCache = cache
+        }
+        accessibility = language.text(
+            "\(title) \(spokenTotal)，输入 \(input)，\(cacheLabel) \(spokenCache)，输出 \(output)，\(extraLabel) \(extra)",
+            "\(title) \(spokenTotal), input \(input), \(cacheLabel) \(spokenCache), output \(output), \(extraLabel) \(extra)"
+        )
+    }
+
+    func width(language: IslandInterfaceLanguage) -> CGFloat {
+        let base: CGFloat = language == .english ? 320 : 290
+        let digits = NSFont.monospacedSystemFont(ofSize: IslandTypography.body, weight: .semibold)
+        let labels = NSFont.systemFont(ofSize: IslandTypography.body, weight: .medium)
+        func measure(_ value: String, _ font: NSFont) -> CGFloat {
+            ceil((value as NSString).size(withAttributes: [.font: font]).width)
+        }
+        let label = max(measure(cacheLabel, labels), measure(extraLabel, labels))
+        let value = [input, cache, output, extra].map { measure($0, digits) }.max() ?? 0
+        let header = measure(title, labels) + measure(total, digits) + 32
+        return max(base, header, (label + value + 12) * 2 + 32)
     }
 }
 
 private struct TokenUsageDetailPopover: View {
     static let height: CGFloat = 78
 
-    static func size(
-        for usage: ThreadTokenUsage,
-        language: IslandInterfaceLanguage
-    ) -> CGSize {
-        CGSize(
-            width: width(for: usage, language: language),
-            height: height
-        )
+    static func size(for usage: SessionTokenUsage, language: IslandInterfaceLanguage) -> CGSize {
+        CGSize(width: TokenUsageText(usage, language: language).width(language: language), height: height)
     }
 
-    private static func width(
-        for usage: ThreadTokenUsage,
-        language: IslandInterfaceLanguage
-    ) -> CGFloat {
-        let longestValue = [
-            usage.totalTokens,
-            usage.inputTokens,
-            usage.cachedInputTokens,
-            usage.outputTokens,
-            usage.reasoningOutputTokens
-        ]
-            .map { exactTokenCount($0).count }
-            .max() ?? 0
-        let baseWidth: CGFloat = language == .english ? 320 : 290
-        let overflowCharacters = max(0, longestValue - 13)
-        let headerWidth = CGFloat(language == .english ? 110 : 68)
-            + CGFloat(exactTokenCount(usage.totalTokens).count) * 7
-            + 60
-        return min(460, max(headerWidth, baseWidth + CGFloat(overflowCharacters) * 13))
-    }
-
-    let usage: ThreadTokenUsage
+    let usage: SessionTokenUsage
     @Environment(\.displayScale) private var displayScale
     @Environment(\.islandInterfaceLanguage) private var language
     @Environment(\.islandColorTheme) private var theme
 
     var body: some View {
-        let width = Self.width(for: usage, language: language)
+        let text = TokenUsageText(usage, language: language)
+        let width = text.width(language: language)
 
         VStack(spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(language.text("累计消耗", "TOTAL USAGE"))
+                Text(text.title)
                     .font(.system(size: IslandTypography.body, weight: .bold, design: .rounded))
                     .tracking(0.25)
                     .foregroundStyle(.white.opacity(0.38))
 
-                Text(exactTokenCount(usage.totalTokens) + language.text(" 词元", " Tokens"))
+                Text(text.total)
                     .foregroundStyle(theme.accent.opacity(0.88))
                     .font(.system(size: IslandTypography.body, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
@@ -3672,21 +3642,15 @@ private struct TokenUsageDetailPopover: View {
             }
 
             HStack(spacing: 7) {
-                detail(language.text("输入", "Input"), usage.inputTokens)
+                detail(language.text("输入", "Input"), text.input)
                 divider
-                detail(
-                    language.text("缓存", "Cache"),
-                    usage.cachedInputTokens
-                )
+                detail(text.cacheLabel, text.cache)
             }
 
             HStack(spacing: 7) {
-                detail(language.text("输出", "Output"), usage.outputTokens)
+                detail(language.text("输出", "Output"), text.output)
                 divider
-                detail(
-                    language.text("推理", "Reasoning"),
-                    usage.reasoningOutputTokens
-                )
+                detail(text.extraLabel, text.extra)
             }
         }
         .padding(.horizontal, 8)
@@ -3705,12 +3669,12 @@ private struct TokenUsageDetailPopover: View {
         )
         .shadow(color: .black.opacity(0.48), radius: 8, y: 3)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(tokenUsageHelp(usage, language: language))
+        .accessibilityLabel(text.accessibility)
     }
 
     private func detail(
         _ label: String,
-        _ value: Int64,
+        _ value: String,
         color: Color = .white.opacity(0.68)
     ) -> some View {
         HStack(spacing: 3) {
@@ -3723,7 +3687,7 @@ private struct TokenUsageDetailPopover: View {
 
             Spacer(minLength: 4)
 
-            Text(exactTokenCount(value))
+            Text(value)
                 .font(.system(size: IslandTypography.body, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
                 .tracking(-0.45)
@@ -5181,24 +5145,6 @@ private func hourlyUsageDateText(
     language: IslandInterfaceLanguage
 ) -> String {
     DateFormatter.xIslandHourlyUsage(for: language).string(from: date)
-}
-
-private func tokenUsageHelp(
-    _ usage: ThreadTokenUsage,
-    language: IslandInterfaceLanguage
-) -> String {
-    language.text(
-        """
-        累计词元：\(exactTokenCount(usage.totalTokens))
-        输入：\(exactTokenCount(usage.inputTokens))（其中缓存：\(exactTokenCount(usage.cachedInputTokens))）
-        输出：\(exactTokenCount(usage.outputTokens))（其中推理：\(exactTokenCount(usage.reasoningOutputTokens))）
-        """,
-        """
-        Total tokens: \(exactTokenCount(usage.totalTokens))
-        Input: \(exactTokenCount(usage.inputTokens)) (cached: \(exactTokenCount(usage.cachedInputTokens)))
-        Output: \(exactTokenCount(usage.outputTokens)) (reasoning: \(exactTokenCount(usage.reasoningOutputTokens)))
-        """
-    )
 }
 
 private func contextWindowHelp(

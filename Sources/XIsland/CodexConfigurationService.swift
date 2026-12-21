@@ -67,7 +67,7 @@ final class CodexConfigurationService: ObservableObject {
                 catch { self.error = "本地配置无效，使用内置配置 / Invalid local configuration; using bundled defaults" }
             }
             if let original = configuration {
-                var scoped = original.addingMissingBundledPricing().retainingCodexModels()
+                var scoped = original.addingMissingBundledModels().retainingCodexModels()
                 if loadedConfiguration, let catalog = scoped.catalog, let updatedAt = scoped.catalogUpdatedAt {
                     let reconciled = CodexConfigurationRefresh.reconcileCatalog(catalog, cacheData: readModelCache(),
                                                                                 newerThan: updatedAt, now: clock())

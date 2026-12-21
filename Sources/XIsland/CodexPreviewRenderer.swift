@@ -720,6 +720,26 @@ enum CodexPreviewRenderer {
             activityChartExpanded: false, previewAgyLocalUsage: agyLocalUsage, previewKimiSessions: [kimiSession],
             previewKimiLocalUsage: kimiUsage
         )
+        for language in [IslandLanguagePreference.chinese, .english] {
+            for id in ["agy-\(agySession.id)", "kimi-\(kimiSession.id)"] {
+                try renderMatrixPreview(
+                    named: "matrix-tokens-\(id)-\(language.rawValue).png", snapshot: snapshotWithThreadCount(1),
+                    width: language == .english ? 380 : IslandLayout.expandedWidth,
+                    initialHoveredTokenThreadID: id, previewLanguagePreference: language, previewColorTheme: .meituan,
+                    activityChartExpanded: language == .chinese, previewAgyLocalUsage: agyLocalUsage,
+                    previewKimiSessions: [language == .english ? englishFinishedKimi : finishedKimi],
+                    previewKimiLocalUsage: kimiUsage,
+                    hiddenQuotaProviders: language == .english ? Set(IslandQuotaProvider.allCases) : []
+                )
+            }
+        }
+        var partialKimi = finishedKimi
+        partialKimi.tokenUsage = .init(inputOther: 130_000, output: 15_000, inputCacheRead: nil, inputCacheCreation: 0)
+        try renderMatrixPreview(
+            named: "matrix-tokens-kimi-partial.png", snapshot: snapshotWithThreadCount(0),
+            initialHoveredTokenThreadID: "kimi-\(partialKimi.id)", previewLanguagePreference: .chinese,
+            activityChartExpanded: false, previewKimiSessions: [partialKimi], disabledProviders: [.codex, .antigravity]
+        )
         for range in [TokenChartRange.days30, .hours48] {
             try renderMatrixPreview(
                 named: range == .days30 ? "matrix-kimi-completed-daily.png" : "matrix-kimi-completed-hourly.png",
@@ -974,6 +994,13 @@ enum CodexPreviewRenderer {
             previewLanguagePreference: .chinese, previewColorTheme: .meituan,
             activityChartExpanded: false, previewAgyLocalUsage: fullAgyUsage
         )
+
+        // Keep bundled benchmark data separate from the historical documentation fixture.
+        let bundledURL = directory.appendingPathComponent("matrix-models-bundled.png")
+        try render(snapshot: snapshot, displayGeometry: geometry, expanded: true,
+                   previewLanguagePreference: .chinese, configurationService: CodexConfigurationService(storage: .inMemory),
+                   initialPage: .modelInformation, size: expandedSize, to: bundledURL)
+        outputURLs.append(bundledURL)
 
         let configurationPreview = try previewConfiguration()
         let configurationService = CodexConfigurationService(storage: .inMemory, initialConfiguration: configurationPreview)

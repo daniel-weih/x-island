@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "revision": "2026-12-04",
+  "revision": "2026-12-21",
   "unit": "usd_per_million_tokens",
   "sources": [
     "https://developers.openai.com/api/docs/pricing",
@@ -162,6 +162,15 @@
       }
     },
     {
+      "id": "gemini-helium",
+      "verifiedOn": "2026-12-21",
+      "rate": {
+        "input": 1.5,
+        "cachedInput": 0.075,
+        "output": 7.5
+      }
+    },
+    {
       "id": "gemini-4-hydrogen",
       "verifiedOn": "2026-12-04",
       "rate": {
@@ -170,6 +179,14 @@
         "output": 7.5
       }
     }
+  ],
+  "aaIndexVersion": "v5.1",
+  "aaScores": [
+    {"model": "gemini-helium", "effort": "minimal", "effortLevel": 10, "score": 20.878648602724, "version": "v5.1", "source": "https://artificialanalysis.ai/models/gemini-helium"},
+    {"model": "gemini-helium", "effort": "low", "effortLevel": 20, "score": 25.1091515509855, "version": "v5.1", "source": "https://artificialanalysis.ai/models/gemini-helium"},
+    {"model": "gemini-helium", "effort": "medium", "effortLevel": 30, "score": 39.9245351842949, "version": "v5.1", "source": "https://artificialanalysis.ai/models/gemini-helium"},
+    {"model": "gemini-helium", "effort": "high", "effortLevel": 40, "score": 49.8110294411515, "version": "v5.1", "source": "https://artificialanalysis.ai/models/gemini-helium"},
+    {"model": "gemini-helium", "effort": "xhigh", "effortLevel": 50, "score": 54.7610961734445, "version": "v5.1", "source": "https://artificialanalysis.ai/models/gemini-helium"}
   ],
   "updateIntervalDays": 7
 }

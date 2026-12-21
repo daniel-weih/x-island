@@ -23,6 +23,7 @@ swiftc -sdk "$RUNTIME_SDK" -parse-as-library \
     "$ROOT_DIR/Sources/XIsland/IslandDataMigration.swift" \
     "$ROOT_DIR/Sources/XIsland/AgyActivity.swift" \
     "$ROOT_DIR/Sources/XIsland/AgyContextUsageReader.swift" \
+    "$ROOT_DIR/Sources/XIsland/IslandPopoverContent.swift" \
     "$ROOT_DIR/Sources/XIsland/AgyLocalUsage.swift" \
     "$ROOT_DIR/Sources/XIsland/AgyUsageReader.swift" \
     "$ROOT_DIR/Sources/XIsland/KimiQuotaReader.swift" \

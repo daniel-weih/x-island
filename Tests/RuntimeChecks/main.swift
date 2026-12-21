@@ -49,6 +49,7 @@ struct RuntimeChecks {
             checkAgyModelDisplay()
             checkKimiModelDisplay()
             checkMixedConversationOrder()
+            checkLivePopoverContent()
             checkCombinedActivityTimeline()
             checkTokenConsumptionActivity()
             checkUsageChartStyles()
@@ -100,6 +101,68 @@ struct RuntimeChecks {
         expect(label("moonshot/Kimi-k3.1-pro") == "k3.1-pro", "shorten a namespaced Kimi identifier")
         expect(label("custom/example-model") == "custom/example-model", "preserve custom provider aliases")
         expect(label(nil) == nil && label("  ") == nil, "hide an unavailable model")
+    }
+
+    private static func checkLivePopoverContent() {
+        let usage = ThreadTokenUsage(inputTokens: 100, cachedInputTokens: 40,
+            outputTokens: 10, reasoningOutputTokens: 5, totalTokens: 110,
+            contextTokensUsed: 110, contextWindowTokens: 1000)
+        var thread = ThreadSummary(id: "shared", title: "Task", status: "idle",
+            clientSource: .app, model: nil, reasoningEffort: nil, serviceTier: nil,
+            serviceTierSource: nil, tokenUsage: usage, executionState: .idle,
+            cwd: nil, rolloutPath: nil, updatedAt: nil)
+        let context = ThreadContextUsage(used: 495_000, capacity: 512_000)
+        func agy(_ counts: AgyTokenCounts) -> DashboardConversation {
+            .agy(id: "shared", details: .init(title: nil, model: nil, counts: counts, contextWindow: context), running: nil)
+        }
+        var kimi = KimiSession(id: "shared", title: nil, model: nil, updatedAt: .distantPast,
+                               tokenUsage: .init(inputOther: 7, output: 2, inputCacheRead: 100, inputCacheCreation: 5))
+        var rows: [DashboardConversation] = [.codex(thread), agy(.init(calls: 1)), .kimi(kimi)]
+        let tokens = rows.enumerated().compactMap { $0.element.tokenPopover(at: $0.offset) }
+        let contexts = rows.enumerated().map { $0.element.contextPopover(at: $0.offset) }
+        func resolve(_ content: IslandPopoverContent) -> IslandPopoverContent? {
+            content.resolved(in: rows, resetCredits: nil)
+        }
+        expect(tokens.count == 3 && rows.map { $0.sessionTokens?.totalTokens } == [110, 0, 114],
+               "preserve each provider's totals, including an AGY call with zero tokens")
+        expect(agy(.init()).tokenPopover(at: 1) == nil, "AGY with no calls has no token detail")
+        expect(contexts[1] == .context(id: "agy-shared", rank: 1, usage: context, showsLastCall: true),
+               "AGY context shows the last call")
+        guard tokens.count == 3 else { return }
+        thread.tokenUsage?.totalTokens = 500
+        thread.tokenUsage?.contextTokensUsed = 300
+        kimi.tokenUsage = .init(inputOther: 20, output: 3, inputCacheRead: nil, inputCacheCreation: 6)
+        rows = [.codex(thread), agy(.init(calls: 2, input: 20, output: 5, cacheRead: 75)), .kimi(kimi)]
+        for i in rows.indices {
+            expect(resolve(tokens[i]) == rows[i].tokenPopover(at: i), "refresh stationary token popover for row \(i)")
+            expect(resolve(contexts[i]) == rows[i].contextPopover(at: i), "refresh stationary context for row \(i)")
+        }
+        expect(rows[1].sessionTokens?.totalTokens == 100, "AGY input and cache counts are separate")
+        expect(resolve(tokens[2]) != nil && rows[2].sessionTokens?.totalTokens == nil,
+               "Kimi keeps partial details when its total is unknown")
+        rows.swapAt(1, 2)
+        expect(resolve(tokens[1]) == nil && resolve(tokens[2]) == nil && resolve(contexts[1]) == nil,
+               "moving between providers with the same raw ID dismisses the old popover")
+        rows.swapAt(0, 1)
+        expect(resolve(tokens[0]) == nil && resolve(contexts[0]) == nil, "moving a Codex row dismisses its popovers")
+        let moved = rows[1].tokenPopover(at: 1)
+        expect(moved?.identity != tokens[0].identity, "an old row's exit cannot close the new popover")
+        expect(moved != nil && moved?.resolved(in: rows, resetCredits: nil) == moved,
+               "a Codex tooltip can follow a row below a Kimi session")
+        thread.tokenUsage = nil
+        kimi.tokenUsage = nil
+        rows = [.codex(thread), agy(.init()), .kimi(kimi)]
+        expect(tokens.allSatisfy { resolve($0) == nil }, "lost usage dismisses token details for every provider")
+        expect(resolve(contexts[0]) == .context(id: "codex-shared", rank: 0, usage: nil, showsLastCall: false),
+               "context tooltips can return to the unavailable state")
+        rows = []
+        expect((tokens + contexts).allSatisfy { resolve($0) == nil }, "removed sessions dismiss tooltips")
+
+        let reset = IslandPopoverContent.reset(.init(availableCount: 3, earliestExpiration: nil))
+        let newReset = ResetCreditSummary(availableCount: 1, earliestExpiration: Date(timeIntervalSince1970: 2_000_000_000))
+        expect(reset.resolved(in: [], resetCredits: newReset) == .reset(newReset), "refresh reset tooltip")
+        expect(reset.resolved(in: [], resetCredits: .empty) == nil && resolve(reset) == nil,
+               "exhausted or unavailable reset credits dismiss the tooltip")
     }
 
     private static func checkMixedConversationOrder() {

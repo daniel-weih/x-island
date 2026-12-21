@@ -1,6 +1,36 @@
 import Foundation
 
 extension ConfigurationChecks {
+    static func checkHeliumDefaults(_ base: CodexModelConfiguration) {
+        let id = "gemini-helium"
+        let entries = base.aaScores?.filter { $0.model == id }
+        precondition(base.aaIndexVersion == "v5.1")
+        precondition(entries?.map(\.effort) == ["minimal", "low", "medium", "high", "xhigh"])
+        precondition(entries?.compactMap(\.effortLevel) == [10, 20, 30, 40, 50])
+        precondition(entries?.compactMap(\.score) == [20.878648602724, 25.1091515509855, 39.9245351842949,
+                                                       49.8110294411515, 54.7610961734445])
+        precondition(base.rate(for: id) == .init(input: 1.5, cachedInput: 0.075, output: 7.5))
+        precondition(base.rate(for: "gemini-4-helium") == nil)
+        var old = base
+        old.models.removeAll { $0.id == id }
+        old.aaScores = []
+        old.updateIntervalDays = 13
+        let migrated = old.addingMissingBundledModels()
+        precondition(migrated.aaScores == entries && migrated.rate(for: id) == base.rate(for: id))
+        precondition(migrated.updateIntervalDays == 13 && migrated.pricingUpdatedAt == old.pricingUpdatedAt)
+        precondition(migrated.addingMissingBundledModels().aaScores == entries)
+        old.aaIndexVersion = "v5.0.2"
+        let incompatible = old.addingMissingBundledModels()
+        precondition(incompatible.aaScores == [] && incompatible.rate(for: id) != nil)
+        old.aaIndexVersion = base.aaIndexVersion
+        old.aaScores = [.init(model: id, effort: "high", score: nil, version: "v5.1",
+                              source: "https://artificialanalysis.ai/models/gemini-helium")]
+        precondition(old.addingMissingBundledModels().aaScores == old.aaScores)
+        var refreshed = migrated
+        refreshed.aaScores = []
+        precondition(refreshed.addingMissingBundledModels().aaScores == [])
+    }
+
     @MainActor static func checkModelRefresh(root: URL, folder: URL, base: CodexModelConfiguration,
                                             fixture: CodexConfigurationRefresh.PricingPages) async throws {
         let html = try String(contentsOf: root.appendingPathComponent("Tests/ConfigurationChecks/aa-astra.html"), encoding: .utf8)
@@ -16,6 +46,7 @@ extension ConfigurationChecks {
         {"prices":[{"id":"gpt-6.3-astra","input":1,"cachedInput":3,"output":2},
           {"id":"gemini-4-neon","input":1,"cachedInput":3,"output":2},
           {"id":"gemini-4-carbon","input":1,"cachedInput":3,"output":2},
+          {"id":"gemini-helium","input":1,"cachedInput":3,"output":2},
           {"id":"gemini-4-hydrogen","input":1,"cachedInput":3,"output":2}],
          "ratings":[{"row":0,"effort":"persistent"},{"row":1,"effort":"max"}]}
         """
@@ -66,7 +97,7 @@ extension ConfigurationChecks {
         let valid = try CodexModelConfiguration.decode(Data(contentsOf: file))
         let next = manual.nextUpdate
         precondition(valid.rate(for: astra.id)?.input == 8 && valid.aaScores?.first?.effort == "max")
-        precondition(valid.visibleAAEfforts(for: valid.aaModels) == ["max", "xhigh", "high", "medium", "low"])
+        precondition(valid.visibleAAEfforts(for: valid.aaModels) == ["max", "xhigh", "high", "medium", "low", "minimal"])
         precondition(valid.aaScores?.last?.effort == "persistent" && valid.aaScores?.last?.score != nil)
         clock.addTimeInterval(60)
         for bad in ["not JSON", #"{"prices":[],"ratings":[]}"#,
@@ -258,7 +289,7 @@ extension ConfigurationChecks {
         let agyReply = Data("{\"status\":\"SUCCESS\",\"structured_output\":\(reply)}".utf8)
         let agyAnswer = try CodexRefreshInference.agyAnswer(agyReply)
         let decoded = try JSONDecoder().decode(CodexModelRefresh.Answer.self, from: agyAnswer)
-        precondition(decoded.ratings.count == 2 && decoded.prices.count == 4)
+        precondition(decoded.ratings.count == 2 && decoded.prices.count == 5)
         let badStatus = Data(#"{"status":"ERROR","response":"{}"}"#.utf8)
         precondition((try? CodexRefreshInference.agyAnswer(badStatus)) == nil)
         let kimiReply = Data(#"""
