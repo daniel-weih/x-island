@@ -51,6 +51,16 @@ enum IslandLayout {
         return (settingsBodyHeight - dashboardFixedHeight) / CGFloat(quotaCount) - expandedSeparatorHeight
     }
 
+    static func accountRowRange(
+        for provider: IslandQuotaProvider, in providers: [IslandQuotaProvider], topRegionHeight: CGFloat
+    ) -> Range<CGFloat>? {
+        guard let index = providers.firstIndex(of: provider) else { return nil }
+        let height = accountRowHeight(for: providers.count)
+        let top = expandedHeaderHeight(forTopRegionHeight: topRegionHeight) + expandedSeparatorHeight
+            + CGFloat(index) * (height + expandedSeparatorHeight)
+        return top..<(top + height)
+    }
+
     static func expandedBodyHeight(
         for page: IslandPage, isActivityChartExpanded: Bool, quotaCount: Int = IslandQuotaProvider.allCases.count
     ) -> CGFloat {
@@ -516,6 +526,7 @@ struct IslandView: View {
         self.previewKimiLocalUsage = previewKimiLocalUsage
         self.onCopyScreenshot = onCopyScreenshot
         self.readContextPointer = readContextPointer
+        _contextPointer = State(initialValue: usesTimelineUpdates ? nil : readContextPointer?())
         self.usesTimelineUpdates = usesTimelineUpdates
         _launchAtLoginSetting = State(
             initialValue: LaunchAtLoginSettingModel(
@@ -558,6 +569,9 @@ struct IslandView: View {
                 if viewModel.isExpanded {
                     expandedContent
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .overlayPreferenceValue(KimiMonthlyAnchor.self) { anchor in
+                            kimiMonthlyDetail(anchor: anchor)
+                        }
                         .transition(
                             usesTimelineUpdates
                                 ? .opacity.animation(
@@ -661,6 +675,7 @@ struct IslandView: View {
             await agyUsage.pollLocalUsage(scope: agyLocalUsageScope)
         }
         .task(id: tracksContextPointer) {
+            guard usesTimelineUpdates else { return }
             await pollContextPointer()
         }
         .task(id: viewModel.isExpanded) {
@@ -822,6 +837,26 @@ struct IslandView: View {
             cornerRadius: viewModel.isExpanded ? 26 : 20,
             style: .circular
         )
+    }
+
+    private func kimiMonthlyDetail(anchor: Anchor<CGRect>?) -> some View {
+        GeometryReader { proxy in
+            if let anchor, let breakdown = kimiQuotaState.monthlyBreakdown, let pointer = contextPointer,
+               let row = IslandLayout.accountRowRange(
+                   for: .kimi, in: navigation.quotaProviders, topRegionHeight: displayGeometry.topRegionHeight
+               ) {
+                let frame = proxy[anchor]
+                if frame.contains(pointer) {
+                    let card = KimiMonthlyPopover(
+                        breakdown: breakdown, language: interfaceLanguage, accent: selectedColorTheme.accent
+                    )
+                    let left = min(max(7, frame.midX - card.width / 2), proxy.size.width - card.width - 7)
+                    card.fixedSize()
+                        .offset(x: left, y: row.upperBound + 5)
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 
     private func islandPopoverLayer(canvasSize: CGSize) -> some View {
@@ -1057,7 +1092,8 @@ struct IslandView: View {
             ForEach(navigation.compactQuotaProviders, id: \.self) { provider in
                 CompactQuotaRing(
                     provider: provider, remainingFraction: compactQuotaFraction(provider), diameter: diameter,
-                    language: interfaceLanguage, kimiWindow: kimiQuotaState.compactWindow?.id
+                    language: interfaceLanguage, kimiWindow: kimiQuotaState.compactWindow?.id,
+                    fiveHourAlert: provider == .kimi && kimiQuotaState.isFiveHourExhausted(at: .now)
                 )
             }
         }
@@ -4930,6 +4966,7 @@ private struct CompactQuotaRing: View {
     let diameter: CGFloat
     let language: IslandInterfaceLanguage
     let kimiWindow: KimiQuotaWindow.ID?
+    let fiveHourAlert: Bool
 
     var body: some View {
         let fraction = min(1, max(0, remainingFraction ?? 0))
@@ -4995,9 +5032,22 @@ private struct CompactQuotaRing: View {
             }
         }
         .frame(width: diameter, height: diameter)
+        .overlay(alignment: .topTrailing) {
+            if fiveHourAlert {
+                Circle()
+                    .fill(.red)
+                    .overlay(Circle().strokeBorder(.black, lineWidth: 1))
+                    .frame(width: diameter * 0.32, height: diameter * 0.32)
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(quotaLabel)
-        .accessibilityValue(remainingFraction == nil ? language.text("暂无数据", "Unavailable") : percentage)
+        .accessibilityValue(accessibilityValue)
+    }
+
+    private var accessibilityValue: String {
+        guard remainingFraction != nil else { return language.text("暂无数据", "Unavailable") }
+        return fiveHourAlert ? percentage + language.text("，5 小时额度已用尽", ", 5-hour quota exhausted") : percentage
     }
 
     private var quotaLabel: String {

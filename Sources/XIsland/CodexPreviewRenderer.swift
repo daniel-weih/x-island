@@ -612,6 +612,7 @@ enum CodexPreviewRenderer {
             previewAgyLocalUsage: AgyLocalUsage? = nil,
             previewAgySessions: [AgyActivity.Session] = [],
             previewKimiQuota: KimiQuotaState? = nil,
+            previewPointer: CGPoint? = nil,
             previewKimiSessions: [KimiSession] = [],
             previewKimiLocalUsage: KimiLocalUsage = .init(),
             disabledProviders: Set<IslandQuotaProvider> = [],
@@ -647,6 +648,7 @@ enum CodexPreviewRenderer {
                 previewAgyLocalUsage: previewAgyLocalUsage,
                 previewAgySessions: previewAgySessions,
                 previewKimiQuota: previewKimiQuota,
+                previewPointer: previewPointer,
                 previewKimiSessions: previewKimiSessions,
                 previewKimiLocalUsage: previewKimiLocalUsage,
                 disabledProviders: disabledProviders,
@@ -767,14 +769,35 @@ enum CodexPreviewRenderer {
                 hiddenQuotaProviders: Set(IslandQuotaProvider.allCases)
             )
         }
-        let monthlyQuota = KimiQuotaState(windows: previewKimiQuota.windows + [
-            KimiQuotaWindow(id: .monthTotal, remainingFraction: 0.73, resetsAt: Date().addingTimeInterval(20 * 86_400)),
-            KimiQuotaWindow(id: .monthCode, remainingFraction: 0.52, resetsAt: Date().addingTimeInterval(20 * 86_400))
-        ], plan: previewKimiQuota.plan)
+        var withWeeklyQuota = previewKimiQuota
+        withWeeklyQuota.windows.append(.init(
+            id: .limit7d, remainingFraction: 0.42, resetsAt: Date().addingTimeInterval(5 * 86_400)
+        ))
         try renderMatrixPreview(
-            named: "matrix-dashboard-kimi-four-windows.png", snapshot: snapshot, width: 380,
-            previewLanguagePreference: .english, previewKimiQuota: monthlyQuota,
+            named: "matrix-dashboard-kimi-three-windows.png", snapshot: snapshot, width: 380,
+            previewLanguagePreference: .english, activityChartExpanded: false,
+            previewKimiQuota: withWeeklyQuota, previewPointer: CGPoint(x: 238, y: 134),
             hiddenQuotaProviders: [.antigravity]
+        )
+        for language in [IslandLanguagePreference.chinese, .english] {
+            try renderMatrixPreview(
+                named: "matrix-dashboard-kimi-monthly-\(language.rawValue).png", snapshot: snapshot,
+                previewLanguagePreference: language, activityChartExpanded: false,
+                previewPointer: CGPoint(x: 260, y: 230)
+            )
+        }
+        try renderMatrixPreview(
+            named: "matrix-dashboard-kimi-five-hour-hover.png", snapshot: snapshot,
+            previewLanguagePreference: .chinese, activityChartExpanded: false,
+            previewPointer: CGPoint(x: 410, y: 230)
+        )
+        var exhausted = previewKimiQuota
+        exhausted.windows.removeAll { $0.id == .limit5h }
+        exhausted.windows.append(.init(id: .limit5h, remainingFraction: 0, resetsAt: Date().addingTimeInterval(3600)))
+        try renderMatrixPreview(
+            named: "matrix-compact-kimi-exhausted.png", snapshot: snapshot,
+            geometry: IslandDisplayGeometry(hasNotch: false, notchWidth: 0, topRegionHeight: 30),
+            expanded: false, width: IslandLayout.compactWidthWithoutNotch(), previewKimiQuota: exhausted
         )
 
         for threadCount in [0, 1, 4, 5] {
@@ -973,7 +996,7 @@ enum CodexPreviewRenderer {
             try renderMatrixPreview(
                 named: "matrix-dashboard-three-quotas-\(language.rawValue).png", snapshot: plusSnapshot,
                 previewLanguagePreference: language, activityChartExpanded: false,
-                previewAgyLocalUsage: agyLocalUsage, previewKimiQuota: monthlyQuota
+                previewAgyLocalUsage: agyLocalUsage, previewKimiQuota: withWeeklyQuota
             )
         }
         try renderMatrixPreview(
@@ -1213,6 +1236,7 @@ enum CodexPreviewRenderer {
         previewAgyLocalUsage: AgyLocalUsage? = nil,
         previewAgySessions: [AgyActivity.Session] = [],
         previewKimiQuota: KimiQuotaState? = nil,
+        previewPointer: CGPoint? = nil,
         previewKimiSessions: [KimiSession] = [],
         previewKimiLocalUsage: KimiLocalUsage = .init(),
         disabledProviders: Set<IslandQuotaProvider> = [],
@@ -1307,6 +1331,7 @@ enum CodexPreviewRenderer {
                 register: {},
                 unregister: {}
             ),
+            readContextPointer: { previewPointer },
             usesTimelineUpdates: false
         )
             .frame(width: renderedSize.width, height: renderedSize.height)
@@ -1352,7 +1377,8 @@ enum CodexPreviewRenderer {
 
     private static let previewKimiQuota = KimiQuotaState(windows: [
         KimiQuotaWindow(id: .limit5h, remainingFraction: 0.64, resetsAt: Date().addingTimeInterval(2 * 3600)),
-        KimiQuotaWindow(id: .limit7d, remainingFraction: 0.42, resetsAt: Date().addingTimeInterval(5 * 86_400))
+        KimiQuotaWindow(id: .monthTotal, remainingFraction: 0.73, resetsAt: Date().addingTimeInterval(20 * 86_400),
+                        monthlyBreakdown: .init(totalUsed: 0.27, codeUsed: 0.195))
     ], plan: "Moderato")
 
     /// AppKit-backed scroll views and editable controls are omitted by

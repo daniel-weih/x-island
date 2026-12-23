@@ -549,12 +549,18 @@ final class IslandPanelController: NSObject {
     private var contextPointer: CGPoint? {
         let frame = panel.frame
         let mouse = NSEvent.mouseLocation
+        guard panel.isVisible, frame.contains(mouse) else { return nil }
+        let point = CGPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
         let yFromBottom = mouse.y - frame.minY
         let bottom = IslandLayout.expandedBottomPadding
-        guard panel.isVisible, frame.contains(mouse),
-              yFromBottom >= bottom,
-              yFromBottom < bottom + IslandLayout.recentConversationsHeight else { return nil }
-        return CGPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
+        if yFromBottom >= bottom, yFromBottom < bottom + IslandLayout.recentConversationsHeight {
+            return point
+        }
+        // The monthly quota also uses the non-key panel's pointer sample.
+        let row = IslandLayout.accountRowRange(
+            for: .kimi, in: navigation.quotaProviders, topRegionHeight: displayGeometry.topRegionHeight
+        )
+        return row?.contains(point.y) == true ? point : nil
     }
 
     private func notchRect(on screen: NSScreen) -> NSRect? {

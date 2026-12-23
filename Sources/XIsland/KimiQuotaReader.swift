@@ -6,18 +6,45 @@ enum KimiQuotaError: Error {
     case unavailable
 }
 
+struct KimiMonthlyBreakdown: Equatable, Sendable {
+    // Both fractions use the full monthly allowance as their denominator.
+    let totalUsed: Double
+    let codeUsed: Double
+    var otherUsed: Double { totalUsed - codeUsed }
+}
+
 struct KimiQuotaWindow: Equatable, Identifiable, Sendable {
-    enum ID: String, CaseIterable, CodingKey, Sendable {
-        // Match the weekly and 5-hour columns used by Codex and Gemini.
-        case limit7d, limit5h, monthTotal, monthCode
+    enum ID: String, CaseIterable, Sendable {
+        case monthTotal, limit7d, limit5h
     }
 
     let id: ID
     let remainingFraction: Double
     let resetsAt: Date?
+    var monthlyBreakdown: KimiMonthlyBreakdown?
+}
 
-    static func inDisplayOrder(_ windows: [Self]) -> [Self] {
-        ID.allCases.compactMap { id in windows.first { $0.id == id } }
+struct KimiQuotaState {
+    var windows: [KimiQuotaWindow] = []
+    var plan: String?
+    var isRefreshing = false
+    var error: KimiQuotaError?
+
+    var displayWindows: [KimiQuotaWindow] {
+        KimiQuotaWindow.ID.allCases.compactMap { id in windows.first { $0.id == id } }
+    }
+
+    var compactWindow: KimiQuotaWindow? { displayWindows.first }
+
+    var monthlyBreakdown: KimiMonthlyBreakdown? {
+        guard error == nil else { return nil }
+        return windows.first { $0.id == .monthTotal }?.monthlyBreakdown
+    }
+
+    func isFiveHourExhausted(at now: Date) -> Bool {
+        guard error == nil, let window = windows.first(where: { $0.id == .limit5h }),
+              window.remainingFraction == 0 else { return false }
+        return window.resetsAt.map { $0 > now } ?? true
     }
 }
 
@@ -199,23 +226,48 @@ enum KimiQuotaReader {
 
         struct Usages: Decodable {
             let windows: [KimiQuotaWindow]
+            private enum Key: CodingKey {
+                case monthTotal, monthCode, limit7d, limit5h
+            }
 
             init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: KimiQuotaWindow.ID.self)
-                windows = KimiQuotaWindow.ID.allCases.compactMap { id in
-                    guard let report = try? container.decode(Window.self, forKey: id),
+                let container = try decoder.container(keyedBy: Key.self)
+                func read(_ key: Key) -> Window? {
+                    guard let report = try? container.decode(Window.self, forKey: key),
                           (0...1).contains(report.usedRatio) else { return nil }
-                    let resetsAt = report.resetAt.flatMap { value in
-                        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
-                            ?? (try? Date.ISO8601FormatStyle().parse(value))
-                    }
-                    return KimiQuotaWindow(id: id, remainingFraction: 1 - report.usedRatio, resetsAt: resetsAt)
+                    return report
                 }
+                let total = read(.monthTotal)
+                var monthly = total?.window(.monthTotal)
+                // Kimi Code usage is part of the shared pool, never a separate limit.
+                if let total, let code = read(.monthCode), code.usedRatio <= total.usedRatio,
+                   total.hasSameReset(as: code) {
+                    monthly?.monthlyBreakdown = .init(totalUsed: total.usedRatio, codeUsed: code.usedRatio)
+                }
+                windows = [monthly, read(.limit7d)?.window(.limit7d), read(.limit5h)?.window(.limit5h)]
+                    .compactMap { $0 }
             }
 
             private struct Window: Decodable {
                 let usedRatio: Double
                 let resetAt: String?
+
+                var resetsAt: Date? {
+                    resetAt.flatMap { value in
+                        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
+                            ?? (try? Date.ISO8601FormatStyle().parse(value))
+                    }
+                }
+
+                func hasSameReset(as other: Window) -> Bool {
+                    if resetAt == nil && other.resetAt == nil { return true }
+                    guard let a = resetsAt, let b = other.resetsAt else { return false }
+                    return abs(a.timeIntervalSince(b)) < 1
+                }
+
+                func window(_ id: KimiQuotaWindow.ID) -> KimiQuotaWindow {
+                    .init(id: id, remainingFraction: 1 - usedRatio, resetsAt: resetsAt)
+                }
             }
         }
 

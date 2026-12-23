@@ -699,24 +699,66 @@ struct RuntimeChecks {
     }
 
     private static func checkKimiQuotaWindows() throws {
-        let body = #"""
-        {"code":0,"data":{"kind":"ok","quota":{"usages":{
+        func state(_ fields: String) throws -> KimiQuotaState {
+            let body = #"{"code":0,"data":{"kind":"ok","quota":{"usages":{\#(fields)}}}}"#
+            let windows = try KimiQuotaReader.decodeWindows(Data(body.utf8))
+            return KimiQuotaState(windows: windows.reversed())
+        }
+
+        let current = try state(#"""
+            "limit5h":{"usedRatio":0.05},
+            "monthTotal":{"usedRatio":0.25,"resetAt":"2027-01-15T12:00:00.100Z"},
+            "monthCode":{"usedRatio":0.25,"resetAt":"2027-01-15T12:00:00Z"}
+        """#)
+        expect(current.displayWindows.map(\.id) == [.monthTotal, .limit5h],
+               "Kimi shows shared monthly and five-hour windows even when all usage is Code")
+        expect(current.compactWindow?.remainingFraction == 0.75 && current.monthlyBreakdown?.otherUsed == 0,
+               "the ring uses the shared balance and all-Code usage has no other consumption")
+
+        var mixed = try state(#"""
             "limit5h":{"usedRatio":1,"resetAt":"2026-12-08T13:30:00.012Z"},
             "limit7d":{"usedRatio":0.25,"resetAt":"2026-12-12T13:30:00Z"},
-            "monthTotal":{"usedRatio":0},
-            "monthCode":{"usedRatio":1.1},
+            "monthTotal":{"usedRatio":0.5},
+            "monthCode":{"usedRatio":0.125},
             "future":null
-        }}}}
-        """#
-        let windows = try KimiQuotaReader.decodeWindows(Data(body.utf8))
-        expect(windows.map(\.id) == [.limit7d, .limit5h, .monthTotal], "Kimi puts weekly first and skips invalid windows")
-        expect(windows.map(\.remainingFraction) == [0.75, 0, 1], "remaining percentages stay attached to their windows")
-        expect(windows.prefix(2).allSatisfy { $0.resetsAt != nil }, "Kimi accepts reset dates with or without fractional seconds")
-        expect(windows.last?.resetsAt == nil, "Kimi retains quota with an unavailable reset time")
-        let monthlyCode = KimiQuotaWindow(id: .monthCode, remainingFraction: 0.4, resetsAt: nil)
-        let mixedOrder = [monthlyCode] + windows.reversed()
-        expect(KimiQuotaWindow.inDisplayOrder(mixedOrder) == windows + [monthlyCode],
-               "the dashboard keeps both monthly windows below weekly and 5-hour quotas when input is shuffled")
+        """#)
+        let windows = mixed.displayWindows
+        expect(windows.map(\.id) == [.monthTotal, .limit7d, .limit5h], "Kimi retains a reported weekly limit")
+        expect(windows.map(\.remainingFraction) == [0.5, 0.75, 0], "remaining percentages stay attached to their windows")
+        expect(windows.suffix(2).allSatisfy { $0.resetsAt != nil }, "Kimi accepts both reset date formats")
+        expect(windows.first?.resetsAt == nil, "Kimi retains quota with an unavailable reset time")
+        expect(mixed.monthlyBreakdown?.codeUsed == 0.125 && mixed.monthlyBreakdown?.otherUsed == 0.375,
+               "Kimi measures Code and other usage against the same monthly total")
+        let reset = try Date.ISO8601FormatStyle().parse("2026-12-08T13:30:01Z")
+        let before = reset.addingTimeInterval(-2)
+        expect(mixed.isFiveHourExhausted(at: before) && mixed.compactWindow?.remainingFraction == 0.5,
+               "the five-hour alert does not replace the monthly ring")
+        expect(!mixed.isFiveHourExhausted(at: reset) && !current.isFiveHourExhausted(at: before),
+               "a reset or nonempty five-hour window has no warning")
+        mixed.error = .unavailable
+        expect(!mixed.isFiveHourExhausted(at: before) && mixed.monthlyBreakdown == nil,
+               "stale windows do not show a current alert or breakdown")
+
+        let weekly = try state(#"""
+            "limit5h":{"usedRatio":0.5},"limit7d":{"usedRatio":0.25},"monthCode":{"usedRatio":0.4}
+        """#)
+        expect(weekly.displayWindows.map(\.id) == [.limit7d, .limit5h] && weekly.compactWindow?.id == .limit7d,
+               "weekly is the long window without a monthly total")
+        let short = try state(#"""
+            "limit5h":{"usedRatio":0.9999},"monthCode":{"usedRatio":0.7}
+        """#)
+        expect(short.compactWindow?.id == .limit5h && !short.isFiveHourExhausted(at: before),
+               "the last fallback is five hours and a rounded zero does not mean exhausted")
+        let orphan = try state(#" "monthCode":{"usedRatio":0.4} "#)
+        expect(orphan.displayWindows.isEmpty && orphan.compactWindow == nil, "Code alone is never a quota")
+        for code in ["null", #"{"usedRatio":"bad"}"#, #"{"usedRatio":1.1}"#, #"{"usedRatio":0.3}"#,
+                     #"{"usedRatio":0.1,"resetAt":"2027-01-16T12:00:00Z"}"#] {
+            let invalid = try state(#"""
+                "monthTotal":{"usedRatio":0.2,"resetAt":"2027-01-15T12:00:00Z"},"monthCode":\#(code)
+            """#)
+            expect(invalid.compactWindow?.remainingFraction == 0.8 && invalid.monthlyBreakdown == nil,
+                   "a missing, invalid, excessive or mismatched Code entry preserves the total without a breakdown")
+        }
         let unavailable = #"{"code":0,"data":{"kind":"error","status":401}}"#
         expect((try? KimiQuotaReader.decodeWindows(Data(unavailable.utf8))) == nil,
                "Kimi rejects an upstream login failure inside an HTTP success")
